@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const VERSION: &str = "0.3.5";
+pub const VERSION: &str = "0.3.6";
 pub const OS_NAME: &str = "藍OS";
 pub const OS_NAME_EN: &str = "AiOS";
 

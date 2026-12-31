@@ -52,6 +52,15 @@ const DIM_TEXT: egui::Color32 = egui::Color32::from_rgb(0xb9, 0xc6, 0xdd);
 
 impl eframe::App for Login {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
+        // Boot watchdog marker (v0.3.6): written on the first
+        // painted frame so creative-xsession knows the login
+        // screen actually reached the display before it starts
+        // the compositor. Without this, picom (glx+vsync) was
+        // started before login painted and a compositor hang on
+        // the NVIDIA driver left a permanent black screen.
+        if !self.focused_once {
+            let _ = std::fs::write("/tmp/aios-login-ready", "1");
+        }
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         let scheme = current_scheme();
         egui::CentralPanel::default()

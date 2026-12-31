@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 ROOTFS = BUILD / "rootfs"
 OVERLAY = ROOT / "rootfs-overlay"
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 # Unique per build: boot entries use root=PARTUUID= so an installed
 # disk and the USB stick can both be attached without ambiguity.
 ROOT_PARTUUID = uuid.uuid4()
@@ -415,10 +415,16 @@ def build_esp(kernel_path):
             "linux /vmlinuz-creative\n"
             f"options {base_opts} aios.nouveau=1\n"
         ),
+        "aios-nopicom.conf": (
+            "title AiOS " + VERSION + " (no compositor)\n"
+            "linux /vmlinuz-creative\n"
+            f"options {base_opts} aios.nopicom=1 "
+            "nvidia-drm.modeset=1 nvidia-drm.fbdev=1\n"
+        ),
         "aios-safe.conf": (
             "title AiOS " + VERSION + " (safe graphics)\n"
             "linux /vmlinuz-creative\n"
-            f"options {base_opts} aios.safe=1 nomodeset\n"
+            f"options {base_opts} aios.safe=1 aios.nopicom=1 nomodeset\n"
         ),
     }
     tmp = BUILD / "esp-tmp"

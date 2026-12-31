@@ -1,6 +1,31 @@
 #!/bin/sh
 # Xorg (root) + creative-desktop session (creator user). Own session
 # launcher; systemd is PID 1 only (udev/dbus/PipeWire plumbing).
+#
+# v0.3.6 black-screen hardening. Real hardware (H81M-C/GTX 1060)
+# went permanently black during boot on v0.3.5, which started
+# picom (glx+vsync) BEFORE the login screen painted: if the
+# compositor hangs or presents black frames on the NVIDIA
+# driver, nothing else is ever visible and no fallback runs.
+# Now:
+#   * the desktop/login starts first, with no compositor;
+#   * a watchdog waits for /tmp/aios-login-ready (written by the
+#     login window on its first painted frame), and only then
+#     starts picom, checking X stays responsive afterwards;
+#   * if login never paints within 60s, the session is torn down
+#     and systemd retries (attempt 2: picom persistently
+#     disabled; attempt 3: modesetting fallback), then
+#     OnFailure=getty@tty1 gives a text login instead of black;
+#   * /var/lib/aios/boot-in-progress survives a power cut: if it
+#     is still there at the next boot, the previous boot never
+#     reached the login screen, so picom is disabled for this
+#     boot and the reason is recorded in
+#     /var/lib/aios/picom-disabled (delete that file, or boot
+#     with aios.picom=1, to re-enable);
+#   * boot entries: aios.nopicom=1 (no compositor entry) and
+#     aios.safe=1 both skip picom entirely.
+# Stage lines go to /var/log/aios-session.log and /dev/tty1 so a
+# photo of the boot log shows how far startup got.
 export DISPLAY=:0
 export XDG_SESSION_TYPE=x11
 export XDG_CURRENT_DESKTOP=AiOS
@@ -8,12 +33,58 @@ export GTK_IM_MODULE=fcitx
 export QT_IM_MODULE=fcitx
 export XMODIFIERS=@im=fcitx
 export SDL_IM_MODULE=fcitx
-rm -f /tmp/.X0-lock
+rm -f /tmp/.X0-lock /tmp/aios-login-ready
+mkdir -p /var/lib/aios /var/log
+SLOG=/var/log/aios-session.log
+stage() {
+  echo "AiOS stage: $*" | tee -a "$SLOG" > /dev/tty1 2>/dev/null || \
+    echo "AiOS stage: $*" >> "$SLOG"
+}
+CMDLINE=$(cat /proc/cmdline 2>/dev/null)
+PICOM=1
+case "$CMDLINE" in
+  *aios.nopicom=1*|*aios.safe=1*) PICOM=0; stage "compositor disabled by boot entry" ;;
+esac
+case "$CMDLINE" in
+  *aios.picom=1*)
+    PICOM=1; rm -f /var/lib/aios/picom-disabled
+    stage "compositor force-enabled by boot entry" ;;
+esac
+if [ "$PICOM" = 1 ] && [ -f /var/lib/aios/picom-disabled ]; then
+  PICOM=0
+  stage "compositor disabled: $(cat /var/lib/aios/picom-disabled 2>/dev/null)"
+fi
+if [ "$PICOM" = 1 ] && [ -f /var/lib/aios/boot-in-progress ]; then
+  PICOM=0
+  echo "previous boot never reached the login screen; disabled $(date 2>/dev/null)" \
+    > /var/lib/aios/picom-disabled
+  stage "previous boot did not reach login; compositor disabled this boot"
+fi
+# Attempt counter lives on tmpfs: it resets every real boot.
+ATTEMPT=$(cat /run/aios-session-attempts 2>/dev/null || echo 0)
+ATTEMPT=$((ATTEMPT + 1)); echo "$ATTEMPT" > /run/aios-session-attempts
+stage "session attempt $ATTEMPT (compositor=$PICOM)"
+if [ "$ATTEMPT" -ge 2 ]; then
+  PICOM=0
+  echo "login did not paint on attempt 1; disabled $(date 2>/dev/null)" \
+    > /var/lib/aios/picom-disabled
+  stage "retry without compositor"
+fi
+: > /var/lib/aios/boot-in-progress
 # The modesetting fallback config below is written to the
 # persistent rootfs on X failure; remove any stale copy first so
 # a later boot with a working GPU driver is not forced onto
-# modesetting/simpledrm (CPU rendering) forever.
-rm -f /etc/X11/xorg.conf.d/99-aios-fallback.conf
+# modesetting/simpledrm (CPU rendering) forever. On attempt 3+
+# keep/write it: two failures in a row mean the GPU X path is
+# the problem, and a visible CPU-rendered login beats black.
+if [ "$ATTEMPT" -ge 3 ]; then
+  mkdir -p /etc/X11/xorg.conf.d
+  printf 'Section "Device"\n  Identifier "fallback"\n  Driver "modesetting"\nEndSection\n' \
+    > /etc/X11/xorg.conf.d/99-aios-fallback.conf
+  stage "retry with modesetting fallback driver"
+else
+  rm -f /etc/X11/xorg.conf.d/99-aios-fallback.conf
+fi
 start_xorg() {
   Xorg :0 vt1 -nolisten tcp -noreset > /tmp/xorg.log 2>&1 &
   XPID=$!
@@ -25,8 +96,9 @@ start_xorg() {
   done
   return 1
 }
+stage "starting Xorg"
 if ! start_xorg; then
-  echo "AiOS: Xorg failed to start, retrying with modesetting driver..." > /dev/tty1
+  stage "Xorg failed to start, retrying with modesetting driver"
   kill $XPID 2>/dev/null; sleep 1; rm -f /tmp/.X0-lock
   mkdir -p /etc/X11/xorg.conf.d
   printf 'Section "Device"\n  Identifier "fallback"\n  Driver "modesetting"\nEndSection\n' \
@@ -35,46 +107,104 @@ if ! start_xorg; then
     {
       echo "AiOS: display failed to start. Last Xorg log lines:"
       tail -20 /tmp/xorg.log
-      echo "Try the (nouveau) or (safe graphics) boot menu entry."
+      echo "Try the (no compositor), (nouveau) or (safe graphics) boot menu entry."
+      echo "Text login: Ctrl+Alt+F2"
     } > /dev/tty1
-    sleep 30
+    sleep 10
     exit 1
   fi
 fi
+stage "Xorg up, starting desktop (login first, compositor after)"
+# Distinct root colour: a dark-blue screen in a photo means X is
+# up but the login window never painted; pure black means the
+# display path itself (driver/modeset) never came up.
 xsetroot -solid "#14283c" 2>/dev/null || true
 mkdir -p /run/user/1000
 chown creator:creator /run/user/1000
 chmod 700 /run/user/1000
+
+# Watchdog + delayed compositor start, running as root beside
+# the session. It must never block the session itself.
+(
+  i=0
+  while [ $i -lt 300 ]; do
+    [ -f /tmp/aios-login-ready ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  if [ ! -f /tmp/aios-login-ready ]; then
+    stage "watchdog: login did not paint in 60s, restarting session"
+    echo "login did not paint within 60s; disabled $(date 2>/dev/null)" \
+      > /var/lib/aios/picom-disabled
+    pkill -x picom 2>/dev/null
+    pkill -f 'creative-desktop (session|login|shell|wm)' 2>/dev/null
+    sleep 2
+    kill $XPID 2>/dev/null
+    exit 0
+  fi
+  rm -f /var/lib/aios/boot-in-progress /run/aios-session-attempts
+  stage "login screen painted"
+  [ "$PICOM" = 1 ] || exit 0
+  command -v picom >/dev/null 2>&1 || exit 0
+  sleep 2
+  stage "starting compositor (picom glx)"
+  runuser -u creator -- env DISPLAY=:0 HOME=/home/creator \
+    XDG_RUNTIME_DIR=/run/user/1000 \
+    picom --config /etc/xdg/picom.conf >/tmp/picom.log 2>&1 &
+  sleep 3
+  if ! pgrep -x picom >/dev/null 2>&1; then
+    stage "picom glx exited, retrying xrender"
+    runuser -u creator -- env DISPLAY=:0 HOME=/home/creator \
+      XDG_RUNTIME_DIR=/run/user/1000 \
+      picom --config /etc/xdg/picom.conf --backend xrender \
+      >>/tmp/picom.log 2>&1 &
+    sleep 3
+  fi
+  if pgrep -x picom >/dev/null 2>&1; then
+    # If picom wedges X (glx/vsync deadlock), kill it and record
+    # the disable so the next boot does not repeat the hang.
+    if timeout 10 runuser -u creator -- env DISPLAY=:0 \
+         xset q >/dev/null 2>&1; then
+      stage "compositor running, X responsive"
+    else
+      stage "X unresponsive after compositor start; killing picom"
+      pkill -x picom 2>/dev/null
+      echo "X unresponsive after picom start; disabled $(date 2>/dev/null)" \
+        > /var/lib/aios/picom-disabled
+    fi
+  else
+    stage "picom unavailable, continuing without compositor"
+    echo "picom failed to start (glx and xrender); disabled $(date 2>/dev/null)" \
+      > /var/lib/aios/picom-disabled
+  fi
+) &
+
 # Session helpers run as creator inside one dbus session: audio
 # (PipeWire+WirePlumber+Pulse compat), USB automount (udiskie),
 # persisted display/keyboard/mouse settings, then the desktop.
+# Every helper is time-bounded or backgrounded so none of them
+# can hold the login screen hostage.
 runuser -u creator -- env DISPLAY=:0 HOME=/home/creator USER=creator \
   XDG_RUNTIME_DIR=/run/user/1000 XDG_CURRENT_DESKTOP=AiOS GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx \
   XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx dbus-run-session -- /bin/sh -c '
-    /usr/local/bin/aios-apply-settings 2>/dev/null || true
+    timeout 10 /usr/local/bin/aios-apply-settings 2>/dev/null || true
     pipewire >/tmp/pipewire.log 2>&1 &
     sleep 1
     wireplumber >/tmp/wireplumber.log 2>&1 &
     pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
     udiskie --no-notify --no-tray >/tmp/udiskie.log 2>&1 &
-    # Compositor (v0.3.4): window pixmaps + vsync presentation.
-    # Without it, dragging left trails (shell repaints on an
-    # 800ms poll) and NVIDIA output tore. GLX backend uses the
-    # GPU when a real driver is up; on CPU rendering (QEMU /
-    # simpledrm) fall back to xrender, and if even that fails,
-    # run without a compositor rather than no desktop.
-    if command -v picom >/dev/null 2>&1; then
-      picom --config /etc/xdg/picom.conf >/tmp/picom.log 2>&1 &
-      sleep 1
-      if ! pgrep -x picom >/dev/null 2>&1; then
-        echo "AiOS: picom glx failed, retrying xrender" >>/tmp/picom.log
-        picom --config /etc/xdg/picom.conf --backend xrender \
-          >>/tmp/picom.log 2>&1 &
-        sleep 1
-        pgrep -x picom >/dev/null 2>&1 || \
-          echo "AiOS: picom unavailable, continuing without compositor" >>/tmp/picom.log
-      fi
-    fi
     exec /usr/local/bin/creative-desktop session
   '
+SESSION_RC=$?
+stage "desktop session exited rc=$SESSION_RC"
 kill $XPID 2>/dev/null || true
+# A clean logout loop never reaches here (session loops login);
+# reaching here means the session died. If login had painted,
+# clear the in-progress flag so the next boot is not blamed.
+if [ -f /tmp/aios-login-ready ]; then
+  rm -f /var/lib/aios/boot-in-progress
+else
+  # Watchdog teardown (or early death): make systemd retry with
+  # the next, safer attempt instead of treating this as clean.
+  [ "$SESSION_RC" = 0 ] && SESSION_RC=1
+fi
+exit $SESSION_RC
