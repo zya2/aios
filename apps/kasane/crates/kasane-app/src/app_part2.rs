@@ -312,8 +312,12 @@ impl App {
                             self.checkpoint();
                             if let Some(new_id) = self.editor.duplicate_layer(self.comp_id, id) {
                                 self.selected_layer = Some(new_id);
+                                self.mark_dirty();
+                            } else {
+                                self.status = "レイヤーを複製できませんでした".into();
                             }
-                            self.mark_dirty();
+                        } else {
+                            self.status = "先にレイヤーを選択してください".into();
                         }
                         ui.close_menu();
                     }
@@ -360,17 +364,23 @@ impl App {
                             if let Some(new_id) = self.editor.precompose(self.comp_id, &[id], format!("プリコンポーズ {n}")) {
                                 self.selected_layer = Some(new_id);
                                 self.status = "プリコンポーズしました".into();
+                                self.mark_dirty();
+                            } else {
+                                self.status = "プリコンポーズできませんでした".into();
                             }
-                            self.mark_dirty();
+                        } else {
+                            self.status = "先にレイヤーを選択してください".into();
                         }
                         ui.close_menu();
                     }
                     if ui.button("前面へ").clicked() {
                         if let Some(id) = self.selected_layer { self.checkpoint(); self.editor.move_layer(self.comp_id, id, -1); self.mark_dirty(); }
+                        else { self.status = "先にレイヤーを選択してください".into(); }
                         ui.close_menu();
                     }
                     if ui.button("背面へ").clicked() {
                         if let Some(id) = self.selected_layer { self.checkpoint(); self.editor.move_layer(self.comp_id, id, 1); self.mark_dirty(); }
+                        else { self.status = "先にレイヤーを選択してください".into(); }
                         ui.close_menu();
                     }
                     ui.separator();
@@ -431,6 +441,9 @@ impl App {
                         ui.close_menu();
                     }
                     if ui.button("フリーズフレーム").clicked() {
+                        if self.selected_layer.is_none() {
+                            self.status = "先にレイヤーを選択してください".into();
+                        }
                         if let Some(id) = self.selected_layer {
                             let t = self.playhead;
                             self.edit_layer(id, |l| {

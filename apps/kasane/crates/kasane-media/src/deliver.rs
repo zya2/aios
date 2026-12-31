@@ -153,6 +153,64 @@ pub fn pick_encoder(available: &HashSet<String>, requested: Option<&str>) -> Opt
         .map(|name| name.to_string())
 }
 
+/// Resolves the encoder for an actual export. Unlike
+/// [`pick_encoder`] (UI display of the auto choice), an explicitly
+/// requested encoder that ffmpeg does not offer is a clear error
+/// naming the request and what is available — silently encoding
+/// with a different encoder would misreport what happened
+/// (Kirihari's rule). With no request, auto-selects
+/// QSV → NVENC → VAAPI → libx264; when none exists that is also
+/// a clear error.
+pub fn resolve_encoder(
+    available: &HashSet<String>,
+    requested: Option<&str>,
+) -> Result<String, MediaError> {
+    if let Some(req) = requested {
+        if available.contains(req) {
+            return Ok(req.to_string());
+        }
+        let mut offered: Vec<&str> = ENCODER_PREFERENCE
+            .iter()
+            .filter(|name| available.contains(**name))
+            .copied()
+            .collect();
+        if offered.is_empty() {
+            offered.push("なし");
+        }
+        return Err(MediaError::ExportFailed(format!(
+            "指定されたエンコーダ {req} がこのFFmpegで利用できません（利用可能: {}）。デリバーページでエンコーダを「自動」に戻すか、利用可能なものを選んでください",
+            offered.join(", ")
+        )));
+    }
+    pick_encoder(available, None).ok_or_else(|| {
+        MediaError::ExportFailed(
+            "利用できるH.264エンコーダがありません（h264_qsv / h264_nvenc / h264_vaapi / libx264）"
+                .into(),
+        )
+    })
+}
+
+#[cfg(test)]
+mod resolve_encoder_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_missing_encoder_is_error() {
+        let available: HashSet<String> = ["libx264".to_string()].into_iter().collect();
+        let err = resolve_encoder(&available, Some("h264_nvenc")).unwrap_err();
+        assert!(err.to_string().contains("h264_nvenc"), "{err}");
+        assert!(err.to_string().contains("libx264"), "{err}");
+        assert_eq!(resolve_encoder(&available, None).unwrap(), "libx264");
+        assert_eq!(
+            resolve_encoder(&available, Some("libx264")).unwrap(),
+            "libx264"
+        );
+        let none: HashSet<String> = HashSet::new();
+        assert!(resolve_encoder(&none, None).is_err());
+        assert!(resolve_encoder(&none, Some("libx264")).is_err());
+    }
+}
+
 /// Quality parameters per encoder (Kirihari's values). libx264
 /// uses the caller's CRF/preset, whose defaults are Kirihari's
 /// medium/CRF18.

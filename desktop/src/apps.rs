@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use crate::common::*;
 
-fn options(title: &str, w: f32, h: f32) -> eframe::NativeOptions {
+fn options(title: &str, app_id: &str, w: f32, h: f32) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
+            .with_app_id(app_id)
             .with_inner_size([w, h]),
         ..Default::default()
     }
@@ -31,6 +32,15 @@ struct Fm {
     empty_trash_armed: bool,
     show_hidden: bool,
     path_text: String,
+    /// Internal drag-move source (drag an entry onto a folder).
+    drag_src: Option<PathBuf>,
+    /// Entry rectangles from the last frame, for right-click
+    /// targeting and drag-drop hit testing.
+    entry_rects: Vec<(PathBuf, egui::Rect)>,
+    central_rect: egui::Rect,
+    /// Right-click menu: (position, target entry or None=blank).
+    menu: Option<(egui::Pos2, Option<PathBuf>)>,
+    menu_rect: egui::Rect,
 }
 
 impl Fm {
@@ -53,6 +63,247 @@ impl Fm {
         }
         v.sort_by_key(|p| (!p.is_dir(), p.file_name().unwrap_or_default().to_string_lossy().to_lowercase()));
         v
+    }
+
+    // ---- actions shared by toolbar buttons and right-click menu.
+    // Every one verifies the result before claiming success.
+    fn act_open(&mut self, path: &PathBuf) {
+        if path.is_dir() && !self.show_trash {
+            self.dir = path.clone();
+            self.selected = None;
+            self.status.clear();
+        } else if !self.show_trash {
+            self.status = match open_path(path) {
+                Ok(_) => format!("開いています: {}", path.display()),
+                Err(e) => format!("開けませんでした: {e}"),
+            };
+        }
+    }
+
+    fn act_copy(&mut self, path: &PathBuf) {
+        self.clipboard = Some((path.clone(), false));
+        self.status = "コピーしました（貼り付け先で「ここへ貼り付け」）".into();
+    }
+
+    fn act_cut(&mut self, path: &PathBuf) {
+        self.clipboard = Some((path.clone(), true));
+        self.status = "切り取りました（移動先で「ここへ移動」）".into();
+    }
+
+    fn act_rename_start(&mut self, path: &PathBuf) {
+        self.selected = Some(path.clone());
+        self.renaming = true;
+        self.rename_text = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+    }
+
+    fn act_trash(&mut self, path: &PathBuf) {
+        self.status = match move_to_trash(path) {
+            Ok(_) => "ゴミ箱へ移動しました".into(),
+            Err(e) => format!("失敗: {e}"),
+        };
+        if !path.exists() {
+            self.selected = None;
+        }
+    }
+
+    fn act_paste(&mut self) {
+        let Some((src, cut)) = self.clipboard.clone() else {
+            self.status = "貼り付けるものがありません（先にコピー/切り取り）".into();
+            return;
+        };
+        if !src.exists() {
+            self.status = format!("元のファイルがもうありません: {}", src.display());
+            self.clipboard = None;
+            return;
+        }
+        let name = src.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let dest = self.dir.join(&name);
+        if dest.exists() {
+            self.status = "同じ名前が既にあります（上書きしません）".into();
+            return;
+        }
+        if src.is_dir() && dest.starts_with(&src) {
+            self.status = "フォルダを自分の中へはコピー/移動できません".into();
+            return;
+        }
+        let result = if cut { move_to(&src, &dest) } else { copy_to(&src, &dest) };
+        self.status = match result {
+            Ok(_) => {
+                if cut {
+                    self.clipboard = None;
+                    format!("移動しました: {}", dest.display())
+                } else {
+                    format!("コピーしました: {}", dest.display())
+                }
+            }
+            Err(e) => format!("失敗: {e}"),
+        };
+    }
+
+    fn act_new(&mut self, folder: bool, auto_name: bool) {
+        let raw = if auto_name {
+            if folder { "新しいフォルダ".to_string() } else { "新しいファイル.txt".to_string() }
+        } else {
+            self.new_name.trim().replace('/', "_")
+        };
+        if raw.is_empty() {
+            self.status = "名前を入力してください".into();
+            return;
+        }
+        let p = if auto_name {
+            unique_dest(&self.dir, &raw)
+        } else {
+            self.dir.join(&raw)
+        };
+        if p.exists() {
+            self.status = "同じ名前が既にあります（上書きしません）".into();
+            return;
+        }
+        let result = if folder {
+            std::fs::create_dir(&p).map_err(|e| e.to_string())
+        } else {
+            std::fs::File::create_new(&p).map(|_| ()).map_err(|e| e.to_string())
+        };
+        match result {
+            Ok(_) if p.exists() => {
+                self.status = format!("作成しました: {}", p.display());
+                self.selected = Some(p);
+                if folder && auto_name {
+                    // Immediately offer renaming the auto-named folder.
+                    if let Some(sel) = self.selected.clone() {
+                        self.act_rename_start(&sel);
+                    }
+                }
+                if !auto_name {
+                    self.new_name.clear();
+                }
+            }
+            Ok(_) => self.status = "作成したはずのものを確認できません".into(),
+            Err(e) => self.status = format!("失敗: {e}"),
+        }
+    }
+
+    fn act_delete_permanent(&mut self, path: &PathBuf) {
+        let removed = if path.is_dir() && !path.is_symlink() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        match removed {
+            Ok(_) if !path.exists() => {
+                let mut note = String::new();
+                if let Some(n) = path.file_name() {
+                    let info = trash_dir()
+                        .join("info")
+                        .join(format!("{}.trashinfo", n.to_string_lossy()));
+                    if info.exists() && std::fs::remove_file(&info).is_err() {
+                        note = "（ゴミ箱の記録ファイルだけ残りました）".into();
+                    }
+                }
+                self.selected = None;
+                self.status = format!("完全に削除しました{note}");
+            }
+            Ok(_) => self.status = "削除したはずのものが残っています".into(),
+            Err(e) => self.status = format!("削除に失敗しました: {e}"),
+        }
+    }
+
+    fn act_empty_trash(&mut self) {
+        let files = trash_dir().join("files");
+        let info = trash_dir().join("info");
+        let mut errors = Vec::new();
+        for d in [&files, &info] {
+            if d.exists() {
+                if let Err(e) = std::fs::remove_dir_all(d) {
+                    errors.push(e.to_string());
+                }
+            }
+        }
+        // Recreate the layout so later trash operations and the
+        // count display keep working.
+        let _ = std::fs::create_dir_all(&files);
+        let _ = std::fs::create_dir_all(&info);
+        let remaining = trash_count();
+        self.selected = None;
+        self.empty_trash_armed = false;
+        self.status = if errors.is_empty() && remaining == 0 {
+            "ゴミ箱を空にしました".into()
+        } else {
+            format!(
+                "ゴミ箱を空にできませんでした（{}件残っています）{}",
+                remaining,
+                if errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", errors.join("; "))
+                }
+            )
+        };
+    }
+
+    /// Import files dropped from another window (XDND via winit's
+    /// dropped_files). Copies — never moves — and uniquifies
+    /// names instead of refusing, reporting per-file results.
+    fn import_dropped(&mut self, paths: Vec<PathBuf>) {
+        if self.show_trash {
+            self.status = "ゴミ箱にはドロップできません（フォルダを開いてください）".into();
+            return;
+        }
+        let mut ok = 0usize;
+        let mut failures: Vec<String> = Vec::new();
+        for src in &paths {
+            let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                failures.push(format!("{}: 名前がありません", src.display()));
+                continue;
+            };
+            if src.parent() == Some(self.dir.as_path()) {
+                failures.push(format!("{name}: 同じフォルダの中です"));
+                continue;
+            }
+            let dest = unique_dest(&self.dir, &name);
+            match copy_to(src, &dest) {
+                Ok(_) => ok += 1,
+                Err(e) => failures.push(format!("{name}: {e}")),
+            }
+        }
+        self.status = if failures.is_empty() {
+            format!("{ok}件をコピーして取り込みました")
+        } else if ok > 0 {
+            format!("{ok}件取り込み、{}件失敗: {}", failures.len(), failures.join("; "))
+        } else {
+            format!("取り込みに失敗しました: {}", failures.join("; "))
+        };
+    }
+
+    /// Internal drag-move: entry dropped onto a folder entry.
+    fn drag_move(&mut self, src: PathBuf, target_dir: PathBuf) {
+        if src == target_dir {
+            return;
+        }
+        if src.is_dir() && target_dir.starts_with(&src) {
+            self.status = "フォルダを自分の中へは移動できません".into();
+            return;
+        }
+        let name = src.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let dest = target_dir.join(&name);
+        if dest.exists() {
+            self.status = format!(
+                "移動先に同じ名前があります（上書きしません）: {}",
+                dest.display()
+            );
+            return;
+        }
+        self.status = match move_to(&src, &dest) {
+            Ok(_) => format!("移動しました: {}", dest.display()),
+            Err(e) => format!("移動に失敗しました: {e}"),
+        };
+        if !src.exists() {
+            self.selected = None;
+        }
     }
 }
 
@@ -78,19 +329,62 @@ fn icon_for(path: &std::path::Path) -> (&'static str, egui::Color32) {
 impl eframe::App for Fm {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let scheme = current_scheme();
+        // ---- external drag-and-drop import (XDND)
+        let dropped: Vec<PathBuf> = ctx
+            .input(|i| i.raw.dropped_files.clone())
+            .iter()
+            .filter_map(|f| f.path.clone())
+            .collect();
+        if !dropped.is_empty() {
+            self.import_dropped(dropped);
+        }
+        let hovering_drop = ctx.input(|i| !i.raw.hovered_files.is_empty());
+
+        // ---- right-click detection (own popup; deterministic
+        // hit-testing against last frame's entry rectangles)
+        if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Secondary)) {
+            if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                if std::env::var_os("AIOS_DEBUG_MENU").is_some() {
+                    eprintln!("fm secondary release at {pos:?} central={:?}", self.central_rect);
+                }
+                if self.central_rect.contains(pos) {
+                    let target = self
+                        .entry_rects
+                        .iter()
+                        .find(|(_, r)| r.contains(pos))
+                        .map(|(p, _)| p.clone());
+                    if let Some(t) = &target {
+                        self.selected = Some(t.clone());
+                    }
+                    // Keep the popup inside the window.
+                    let pos = egui::pos2(
+                        pos.x.min(self.central_rect.right() - 236.0).max(self.central_rect.left()),
+                        pos.y.min(self.central_rect.bottom() - 320.0).max(self.central_rect.top()),
+                    );
+                    self.menu = Some((pos, target));
+                }
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.menu = None;
+        }
+
         egui::TopBottomPanel::top("fm-bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("⬆ 上へ").clicked() && !self.show_trash {
                     if let Some(p) = self.dir.parent() {
                         self.dir = p.to_path_buf();
+                        self.selected = None;
                     }
                 }
                 if ui.button("🏠 ホーム").clicked() {
                     self.show_trash = false;
                     self.dir = home();
+                    self.selected = None;
                 }
                 if ui.button(format!("🗑 ゴミ箱 ({})", trash_count())).clicked() {
                     self.show_trash = true;
+                    self.selected = None;
                 }
                 // mounted USB / media
                 for base in ["/media", "/run/media"] {
@@ -113,6 +407,7 @@ impl eframe::App for Fm {
                                 {
                                     self.show_trash = false;
                                     self.dir = t;
+                                    self.selected = None;
                                 }
                             }
                         }
@@ -125,20 +420,15 @@ impl eframe::App for Fm {
                 } else {
                     ui.label("場所:");
                     let r = ui.text_edit_singleline(&mut self.path_text);
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let go = (r.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        || ui.button("移動").clicked();
+                    if go {
                         let p = PathBuf::from(self.path_text.trim());
                         if p.is_dir() {
                             self.dir = p;
                             self.selected = None;
-                        } else {
-                            self.status = "そのフォルダはありません".into();
-                        }
-                    }
-                    if ui.button("移動").clicked() {
-                        let p = PathBuf::from(self.path_text.trim());
-                        if p.is_dir() {
-                            self.dir = p;
-                            self.selected = None;
+                            self.status.clear();
                         } else {
                             self.status = "そのフォルダはありません".into();
                         }
@@ -150,55 +440,16 @@ impl eframe::App for Fm {
                 if !self.show_trash {
                     ui.label("新規:");
                     ui.text_edit_singleline(&mut self.new_name);
-                    if ui.button("フォルダ作成").clicked() && !self.new_name.trim().is_empty() {
-                        let p = self.dir.join(self.new_name.trim().replace('/', "_"));
-                        self.status = if p.exists() {
-                            "同じ名前が既にあります".into()
-                        } else {
-                            match std::fs::create_dir(&p) {
-                                Ok(_) => format!("作成しました: {}", p.display()),
-                                Err(e) => format!("失敗: {e}"),
-                            }
-                        };
-                        self.new_name.clear();
+                    if ui.button("フォルダ作成").clicked() {
+                        self.act_new(true, false);
                     }
-                    if ui.button("ファイル作成").clicked() && !self.new_name.trim().is_empty() {
-                        let p = self.dir.join(self.new_name.trim().replace('/', "_"));
-                        self.status = if p.exists() {
-                            "同じ名前が既にあります（上書きしません）".into()
-                        } else {
-                            match std::fs::File::create_new(&p) {
-                                Ok(_) => format!("作成しました: {}", p.display()),
-                                Err(e) => format!("失敗: {e}"),
-                            }
-                        };
-                        self.new_name.clear();
+                    if ui.button("ファイル作成").clicked() {
+                        self.act_new(false, false);
                     }
-                    if let Some((src, cut)) = self.clipboard.clone() {
+                    if let Some((_, cut)) = self.clipboard.clone() {
                         let label = if cut { "ここへ移動" } else { "ここへ貼り付け" };
                         if ui.button(label).clicked() {
-                            let name = src.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let dest = self.dir.join(&name);
-                            self.status = if dest.exists() {
-                                "同じ名前が既にあります（上書きしません）".into()
-                            } else if src.is_dir() && dest.starts_with(&src) {
-                                "フォルダを自分の中へはコピー/移動できません".into()
-                            } else if cut {
-                                match std::fs::rename(&src, &dest).or_else(|_| {
-                                    copy_recursive_pub(&src, &dest).and_then(|_| {
-                                        if src.is_dir() { std::fs::remove_dir_all(&src) } else { std::fs::remove_file(&src) }
-                                            .map_err(|e| e.to_string())
-                                    })
-                                }) {
-                                    Ok(_) => { self.clipboard = None; format!("移動しました: {}", dest.display()) }
-                                    Err(e) => format!("失敗: {e}"),
-                                }
-                            } else {
-                                match copy_recursive_pub(&src, &dest) {
-                                    Ok(_) => format!("コピーしました: {}", dest.display()),
-                                    Err(e) => format!("失敗: {e}"),
-                                }
-                            };
+                            self.act_paste();
                         }
                     }
                 }
@@ -206,55 +457,28 @@ impl eframe::App for Fm {
                     if self.show_trash {
                         if ui.button("元に戻す").clicked() {
                             self.status = restore_from_trash(&sel);
-                            self.selected = None;
+                            if !sel.exists() {
+                                self.selected = None;
+                            }
                         }
                         if ui.button("完全に削除").clicked() {
-                            let _ = if sel.is_dir() {
-                                std::fs::remove_dir_all(&sel)
-                            } else {
-                                std::fs::remove_file(&sel)
-                            };
-                            if let Some(n) = sel.file_name() {
-                                let _ = std::fs::remove_file(
-                                    trash_dir()
-                                        .join("info")
-                                        .join(format!("{}.trashinfo", n.to_string_lossy())),
-                                );
-                            }
-                            self.selected = None;
-                            self.status = "完全に削除しました".into();
+                            self.act_delete_permanent(&sel);
                         }
                     } else {
                         if ui.button("開く").clicked() {
-                            if sel.is_dir() {
-                                self.dir = sel.clone();
-                                self.selected = None;
-                            } else {
-                                open_path(&sel);
-                            }
+                            self.act_open(&sel);
                         }
                         if ui.button("コピー").clicked() {
-                            self.clipboard = Some((sel.clone(), false));
-                            self.status = "コピーしました（貼り付け先で「ここへ貼り付け」）".into();
+                            self.act_copy(&sel);
                         }
                         if ui.button("切り取り").clicked() {
-                            self.clipboard = Some((sel.clone(), true));
-                            self.status = "切り取りました（移動先で「ここへ移動」）".into();
+                            self.act_cut(&sel);
                         }
                         if ui.button("名前変更").clicked() {
-                            self.renaming = true;
-                            self.rename_text = sel
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string();
+                            self.act_rename_start(&sel);
                         }
                         if ui.button("ゴミ箱へ").clicked() {
-                            self.status = match move_to_trash(&sel) {
-                                Ok(_) => "ゴミ箱へ移動しました".into(),
-                                Err(e) => format!("失敗: {e}"),
-                            };
-                            self.selected = None;
+                            self.act_trash(&sel);
                         }
                     }
                 }
@@ -266,11 +490,7 @@ impl eframe::App for Fm {
                     };
                     if ui.button(label).clicked() {
                         if self.empty_trash_armed {
-                            let _ = std::fs::remove_dir_all(trash_dir().join("files"));
-                            let _ = std::fs::remove_dir_all(trash_dir().join("info"));
-                            self.selected = None;
-                            self.empty_trash_armed = false;
-                            self.status = "ゴミ箱を空にしました".into();
+                            self.act_empty_trash();
                         } else {
                             self.empty_trash_armed = true;
                             self.status = "もう一度押すとゴミ箱を空にします".into();
@@ -286,17 +506,36 @@ impl eframe::App for Fm {
                         if let Some(sel) = self.selected.clone() {
                             let new = self.rename_text.trim();
                             let dest = sel.with_file_name(new);
-                            self.status = if new.is_empty() || new.contains('/') || new == ".." {
-                                "その名前は使えません".into()
-                            } else if dest.exists() && dest != sel {
-                                "同じ名前が既にあります（上書きしません）".into()
-                            } else { match std::fs::rename(&sel, &dest) {
-                                Ok(_) => "名前を変更しました".into(),
-                                Err(e) => format!("失敗: {e}"),
-                            } };
-                            self.selected = Some(dest);
+                            if new.is_empty()
+                                || new.contains('/')
+                                || new == ".."
+                                || new == "."
+                            {
+                                self.status = "その名前は使えません".into();
+                            } else if dest == sel {
+                                self.status = "名前は変わっていません".into();
+                                self.renaming = false;
+                            } else if dest.exists() {
+                                self.status = "同じ名前が既にあります（上書きしません）".into();
+                            } else {
+                                match std::fs::rename(&sel, &dest) {
+                                    Ok(_) if dest.exists() && !sel.exists() => {
+                                        self.status = "名前を変更しました".into();
+                                        self.selected = Some(dest);
+                                        self.renaming = false;
+                                    }
+                                    Ok(_) => {
+                                        self.status =
+                                            "変更後の状態を確認できません".into()
+                                    }
+                                    Err(e) => {
+                                        self.status = format!("失敗: {e}");
+                                    }
+                                }
+                            }
+                        } else {
+                            self.renaming = false;
                         }
-                        self.renaming = false;
                     }
                     if ui.button("取消").clicked() {
                         self.renaming = false;
@@ -326,11 +565,17 @@ impl eframe::App for Fm {
                 self.path_text = self.dir.display().to_string();
             }
         });
+
         egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            self.central_rect = ui.max_rect();
+            let mut new_rects: Vec<(PathBuf, egui::Rect)> = Vec::new();
+            let mut drag_stopped_at: Option<egui::Pos2> = None;
+            egui::ScrollArea::vertical()
+                .drag_to_scroll(false)
+                .show(ui, |ui| {
                 let entries = self.entries();
                 if entries.is_empty() {
-                    ui.label("（空です）");
+                    ui.label("（空です）右クリックで新規フォルダ、ドラッグ&ドロップで取り込み");
                 }
                 let cols = ((ui.available_width() / 110.0) as usize).max(1);
                 egui::Grid::new("fm-grid")
@@ -347,11 +592,19 @@ impl eframe::App for Fm {
                             let selected = self.selected.as_ref() == Some(path);
                             let (rect, resp) = ui.allocate_exact_size(
                                 egui::vec2(102.0, 92.0),
-                                egui::Sense::click(),
+                                egui::Sense::click_and_drag(),
                             );
+                            new_rects.push((path.clone(), rect));
                             let painter = ui.painter();
                             if selected {
                                 bevel(painter, rect, scheme.bevel_light, &scheme);
+                            }
+                            if self.drag_src.as_ref() == Some(path) {
+                                painter.rect_stroke(
+                                    rect,
+                                    0.0,
+                                    egui::Stroke::new(2.0, scheme.accent),
+                                );
                             }
                             painter.text(
                                 rect.center_top() + egui::vec2(0.0, 26.0),
@@ -375,13 +628,17 @@ impl eframe::App for Fm {
                             if resp.clicked() {
                                 self.selected = Some(path.clone());
                             }
-                            if resp.double_clicked() {
-                                if path.is_dir() && !self.show_trash {
-                                    self.dir = path.clone();
-                                    self.selected = None;
-                                } else if !self.show_trash {
-                                    open_path(path);
-                                }
+                            if resp.double_clicked() && !self.show_trash {
+                                let p = path.clone();
+                                self.act_open(&p);
+                            }
+                            if resp.drag_started() && !self.show_trash {
+                                self.drag_src = Some(path.clone());
+                                self.selected = Some(path.clone());
+                            }
+                            if resp.drag_stopped() {
+                                drag_stopped_at =
+                                    ctx.input(|i| i.pointer.hover_pos());
                             }
                             if (i + 1) % cols == 0 {
                                 ui.end_row();
@@ -389,7 +646,209 @@ impl eframe::App for Fm {
                         }
                     });
             });
+            self.entry_rects = new_rects;
+            if let Some(pos) = drag_stopped_at {
+                if let Some(src) = self.drag_src.take() {
+                    let target = self
+                        .entry_rects
+                        .iter()
+                        .find(|(p, r)| r.contains(pos) && *p != src && p.is_dir())
+                        .map(|(p, _)| p.clone());
+                    if let Some(t) = target {
+                        self.drag_move(src, t);
+                    }
+                }
+            }
+            // drag ghost label following the pointer
+            if let Some(src) = &self.drag_src {
+                if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                    let name = src
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    ui.painter().text(
+                        pos + egui::vec2(14.0, 18.0),
+                        egui::Align2::LEFT_TOP,
+                        format!("移動: {name}（フォルダの上で離す）"),
+                        egui::FontId::proportional(13.0),
+                        scheme.text,
+                    );
+                }
+            }
+            if hovering_drop {
+                let rect = ui.max_rect();
+                ui.painter().rect_stroke(
+                    rect.shrink(6.0),
+                    0.0,
+                    egui::Stroke::new(3.0, scheme.accent),
+                );
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "離すとこのフォルダへコピーして取り込みます",
+                    egui::FontId::proportional(20.0),
+                    scheme.text,
+                );
+            }
         });
+
+        // ---- right-click popup menu
+        if let Some((pos, target)) = self.menu.clone() {
+            let mut action: Option<&'static str> = None;
+            let area = egui::Area::new(egui::Id::new("fm-context-menu"))
+                .fixed_pos(pos)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(scheme.panel)
+                        .stroke(egui::Stroke::new(1.5, scheme.bevel_dark))
+                        .inner_margin(egui::Margin::same(4.0))
+                        .show(ui, |ui| {
+                            ui.set_width(220.0);
+                            let mut item = |ui: &mut egui::Ui,
+                                            label: &str,
+                                            id: &'static str,
+                                            enabled: bool| {
+                                if ui
+                                    .add_enabled(
+                                        enabled,
+                                        egui::Button::new(label)
+                                            .min_size(egui::vec2(220.0, 26.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(id);
+                                }
+                            };
+                            match &target {
+                                Some(path) => {
+                                    ui.label(
+                                        path.file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .to_string(),
+                                    );
+                                    ui.separator();
+                                    if self.show_trash {
+                                        item(ui, "元に戻す", "restore", true);
+                                        item(ui, "完全に削除", "delete", true);
+                                    } else {
+                                        item(ui, "開く", "open", true);
+                                        if !path.is_dir() {
+                                            item(ui, "テキストエディタで開く", "editor", true);
+                                        }
+                                        ui.separator();
+                                        item(ui, "コピー", "copy", true);
+                                        item(ui, "切り取り", "cut", true);
+                                        item(ui, "名前変更", "rename", true);
+                                        ui.separator();
+                                        item(ui, "ゴミ箱へ", "trash", true);
+                                    }
+                                }
+                                None => {
+                                    if self.show_trash {
+                                        item(ui, "ゴミ箱を空にする", "empty-trash", true);
+                                    } else {
+                                        let can_paste = self.clipboard.is_some();
+                                        item(
+                                            ui,
+                                            if self
+                                                .clipboard
+                                                .as_ref()
+                                                .map(|(_, cut)| *cut)
+                                                .unwrap_or(false)
+                                            {
+                                                "ここへ移動（貼り付け）"
+                                            } else {
+                                                "貼り付け"
+                                            },
+                                            "paste",
+                                            can_paste,
+                                        );
+                                        ui.separator();
+                                        item(ui, "新規フォルダ", "new-folder", true);
+                                        item(ui, "新規ファイル", "new-file", true);
+                                        ui.separator();
+                                        item(ui, "ホームへ", "home", true);
+                                        item(ui, "上のフォルダへ", "up", self.dir.parent().is_some());
+                                        item(
+                                            ui,
+                                            if self.show_hidden {
+                                                "隠しファイルを隠す"
+                                            } else {
+                                                "隠しファイルを表示"
+                                            },
+                                            "hidden",
+                                            true,
+                                        );
+                                        item(ui, "更新", "refresh", true);
+                                    }
+                                }
+                            }
+                        });
+                });
+            self.menu_rect = area.response.rect;
+            // primary click outside the menu closes it
+            if action.is_none()
+                && ctx.input(|i| i.pointer.button_released(egui::PointerButton::Primary))
+            {
+                if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
+                    if !self.menu_rect.contains(p) {
+                        self.menu = None;
+                    }
+                }
+            }
+            if let Some(id) = action {
+                self.menu = None;
+                match (id, &target) {
+                    ("open", Some(p)) => { let p = p.clone(); self.act_open(&p); }
+                    ("editor", Some(p)) => {
+                        self.status = match launch_self_result(
+                            "editor",
+                            &[&p.to_string_lossy()],
+                        ) {
+                            Ok(_) => format!("エディタで開いています: {}", p.display()),
+                            Err(e) => format!("開けませんでした: {e}"),
+                        };
+                    }
+                    ("copy", Some(p)) => { let p = p.clone(); self.act_copy(&p); }
+                    ("cut", Some(p)) => { let p = p.clone(); self.act_cut(&p); }
+                    ("rename", Some(p)) => { let p = p.clone(); self.act_rename_start(&p); }
+                    ("trash", Some(p)) => { let p = p.clone(); self.act_trash(&p); }
+                    ("restore", Some(p)) => {
+                        self.status = restore_from_trash(p);
+                        if !p.exists() {
+                            self.selected = None;
+                        }
+                    }
+                    ("delete", Some(p)) => { let p = p.clone(); self.act_delete_permanent(&p); }
+                    ("empty-trash", None) => {
+                        self.empty_trash_armed = true;
+                        self.status =
+                            "上の「本当に空にする」を押すとゴミ箱を空にします".into();
+                    }
+                    ("paste", None) => self.act_paste(),
+                    ("new-folder", None) => self.act_new(true, true),
+                    ("new-file", None) => self.act_new(false, true),
+                    ("home", None) => {
+                        self.dir = home();
+                        self.selected = None;
+                    }
+                    ("up", None) => {
+                        if let Some(p) = self.dir.parent() {
+                            self.dir = p.to_path_buf();
+                            self.selected = None;
+                        }
+                    }
+                    ("hidden", None) => self.show_hidden = !self.show_hidden,
+                    ("refresh", None) => {
+                        self.status = format!("更新しました（{}件）", self.entries().len());
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -405,41 +864,46 @@ fn restore_from_trash(path: &std::path::Path) -> String {
         }
     }
     if let Some(parent) = dest.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return format!("戻し先のフォルダを作れません: {e}");
+        }
     }
     // Never silently overwrite an existing file on restore.
     if dest.exists() {
-        let stem = dest.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        let ext = dest.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let parent = dest.parent().map(|p| p.to_path_buf()).unwrap_or_else(home);
-        let mut n = 1;
-        loop {
-            let cand = parent.join(format!("{stem} ({n}){ext}"));
-            if !cand.exists() {
-                dest = cand;
-                break;
-            }
-            n += 1;
-        }
+        let fname = dest
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        dest = unique_dest(&parent, &fname);
     }
-    // rename fails across devices (USB trash); fall back to copy.
-    let moved = std::fs::rename(path, &dest).or_else(|_| {
-        std::fs::copy(path, &dest).and_then(|_| std::fs::remove_file(path))
-    });
-    match moved {
+    // move_to handles directories and cross-device copies, and
+    // reports partial success honestly.
+    match move_to(path, &dest) {
         Ok(_) => {
-            let _ = std::fs::remove_file(&info);
-            format!("戻しました: {}", dest.display())
+            let mut note = String::new();
+            if info.exists() && std::fs::remove_file(&info).is_err() {
+                note = "（ゴミ箱の記録ファイルだけ残りました）".into();
+            }
+            format!("戻しました: {}{note}", dest.display())
         }
         Err(e) => format!("失敗: {e}"),
     }
 }
 
 pub fn run_fm(start: Option<String>, show_trash: bool) -> eframe::Result {
-    let dir = start.map(PathBuf::from).unwrap_or_else(home);
+    let (dir, status) = match start.map(PathBuf::from) {
+        Some(d) if d.is_dir() => (d, String::new()),
+        Some(d) => (
+            home(),
+            format!("指定されたフォルダがありません（ホームを開きました）: {}", d.display()),
+        ),
+        None => (home(), String::new()),
+    };
     eframe::run_native(
         "ファイルマネージャ",
-        options("ファイルマネージャ", 860.0, 600.0),
+        options("ファイルマネージャ", "creative-fm", 860.0, 600.0),
         Box::new(move |cc| {
             init(&cc.egui_ctx);
             let path_text = dir.display().to_string();
@@ -449,12 +913,17 @@ pub fn run_fm(start: Option<String>, show_trash: bool) -> eframe::Result {
                 rename_text: String::new(),
                 renaming: false,
                 new_name: String::new(),
-                status: String::new(),
+                status,
                 show_trash,
                 clipboard: None,
                 empty_trash_armed: false,
                 show_hidden: false,
                 path_text,
+                drag_src: None,
+                entry_rects: Vec::new(),
+                central_rect: egui::Rect::NOTHING,
+                menu: None,
+                menu_rect: egui::Rect::NOTHING,
             }))
         }),
     )
@@ -494,9 +963,30 @@ impl eframe::App for Editor {
                     if p.as_os_str().is_empty() {
                         self.status = "パスを入力してください".into();
                     } else {
-                        let tmp = p.with_extension("aios-tmp");
+                        // Temp sibling (append, never replace the
+                        // extension) + rename + read-back verify.
+                        let tmp = PathBuf::from(format!(
+                            "{}.aios-tmp-{}",
+                            p.display(),
+                            std::process::id()
+                        ));
                         let write_res = std::fs::write(&tmp, &self.text)
-                            .and_then(|_| std::fs::rename(&tmp, &p));
+                            .and_then(|_| std::fs::rename(&tmp, &p))
+                            .map_err(|e| e.to_string())
+                            .and_then(|_| {
+                                match std::fs::read_to_string(&p) {
+                                    Ok(t) if t == self.text => Ok(()),
+                                    Ok(_) => Err(
+                                        "保存した内容が読み戻しと一致しません".into(),
+                                    ),
+                                    Err(e) => {
+                                        Err(format!("保存後に読み戻せません: {e}"))
+                                    }
+                                }
+                            });
+                        if write_res.is_err() {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
                         self.status = match write_res {
                             Ok(_) => {
                                 self.path = Some(p);
@@ -527,17 +1017,24 @@ impl eframe::App for Editor {
 }
 
 pub fn run_editor(file: Option<String>) -> eframe::Result {
-    let (path, text) = match &file {
-        Some(f) => (
-            Some(PathBuf::from(f)),
-            std::fs::read_to_string(f).unwrap_or_default(),
-        ),
-        None => (None, String::new()),
+    // If the requested file cannot be read, say so and clear the
+    // path: silently showing an empty buffer with the path set
+    // meant "保存" would overwrite the original with nothing.
+    let (path, text, path_text, status) = match &file {
+        Some(f) => match std::fs::read_to_string(f) {
+            Ok(t) => (Some(PathBuf::from(f)), t, f.clone(), String::new()),
+            Err(e) => (
+                None,
+                String::new(),
+                String::new(),
+                format!("開けませんでした（{f}）: {e}"),
+            ),
+        },
+        None => (None, String::new(), String::new(), String::new()),
     };
-    let path_text = file.clone().unwrap_or_default();
     eframe::run_native(
         "テキストエディタ",
-        options("テキストエディタ", 820.0, 600.0),
+        options("テキストエディタ", "creative-editor", 820.0, 600.0),
         Box::new(move |cc| {
             init(&cc.egui_ctx);
             Ok(Box::new(Editor {
@@ -545,7 +1042,7 @@ pub fn run_editor(file: Option<String>) -> eframe::Result {
                 path_text,
                 saved_text: text.clone(),
                 text,
-                status: String::new(),
+                status,
             }))
         }),
     )
@@ -565,6 +1062,10 @@ struct Monitor {
     renderer: String,
     kernel: String,
     display_text: String,
+    diag_text: String,
+    diag_at: Instant,
+    nvenc_test: String,
+    refresh_count: u32,
 }
 
 fn read_cpu() -> (u64, u64) {
@@ -757,11 +1258,17 @@ impl Monitor {
                 );
             }
         }
-        self.display_text = current_display_text();
-        let (gtext, gpct) = gpu_info();
-        self.gpu_text = gtext;
-        self.gpu_pct = gpct;
-        self.gpu_hist.push(gpct.unwrap_or(0.0));
+        // nvidia-smi + log tails + xrandr are comparatively
+        // expensive; run them every 4th refresh (~2.8s), CPU and
+        // memory every refresh (~0.7s).
+        self.refresh_count = self.refresh_count.wrapping_add(1);
+        if self.refresh_count % 4 == 1 || self.gpu_text.is_empty() {
+            self.display_text = current_display_text();
+            let (gtext, gpct) = gpu_info();
+            self.gpu_text = gtext;
+            self.gpu_pct = gpct;
+        }
+        self.gpu_hist.push(self.gpu_pct.unwrap_or(0.0));
         if self.gpu_hist.len() > 120 {
             self.gpu_hist.remove(0);
         }
@@ -813,8 +1320,36 @@ impl eframe::App for Monitor {
                 }
             }
             ui.separator();
+            ui.label(egui::RichText::new("実機診断（実測）").strong());
+            if self.diag_at.elapsed() > Duration::from_secs(5) {
+                self.diag_text = diagnostics_text();
+                self.diag_at = Instant::now();
+            }
+            ui.label(
+                egui::RichText::new(&self.diag_text)
+                    .monospace()
+                    .size(12.0),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("診断を再取得").clicked() {
+                    self.diag_text = diagnostics_text();
+                    self.diag_at = Instant::now();
+                }
+                if ui.button("NVENC実エンコードテスト").clicked() {
+                    self.nvenc_test = nvenc_encode_test();
+                }
+                if ui.button("GPUデモを開く").clicked() {
+                    if !launch_self("gpudemo", &[]) {
+                        self.nvenc_test = "GPUデモを起動できませんでした".into();
+                    }
+                }
+            });
+            if !self.nvenc_test.is_empty() {
+                ui.label(&self.nvenc_test);
+            }
+            ui.separator();
             egui::ScrollArea::vertical()
-                .max_height(380.0)
+                .max_height(300.0)
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(&self.gpu_text)
@@ -822,9 +1357,6 @@ impl eframe::App for Monitor {
                             .size(11.0),
                     );
                 });
-            if ui.button("GPUデモを開く").clicked() {
-                launch_self("gpudemo", &[]);
-            }
         });
     }
 }
@@ -848,7 +1380,7 @@ pub fn run_monitor() -> eframe::Result {
         .to_string();
     eframe::run_native(
         "システムモニタ",
-        options("システム / GPU モニタ", 760.0, 720.0),
+        options("システム / GPU モニタ", "creative-monitor", 820.0, 820.0),
         Box::new(move |cc| {
             init(&cc.egui_ctx);
             let mut m = Monitor {
@@ -864,6 +1396,10 @@ pub fn run_monitor() -> eframe::Result {
                 renderer,
                 kernel,
                 display_text: String::new(),
+                diag_text: diagnostics_text(),
+                diag_at: Instant::now(),
+                nvenc_test: String::new(),
+                refresh_count: 0,
             };
             m.refresh();
             Ok(Box::new(m))
@@ -1026,6 +1562,371 @@ mod xrandr_tests {
     }
 }
 
+
+// ---------------------------------------------------------------- diagnostics
+/// Parse one `key = value;` / `key = "value";` line of picom.conf.
+fn picom_conf_value(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim().trim_end_matches(';');
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == key {
+                return Some(v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Which NVENC encoders an `ffmpeg -encoders` listing offers.
+fn nvenc_encoders(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .filter(|name| name.ends_with("_nvenc"))
+        .map(|name| name.to_string())
+        .collect()
+}
+
+/// logind CanSuspend reply: `s "yes"` / `s "na"` / …
+fn parse_can_suspend(text: &str) -> Option<String> {
+    let t = text.trim();
+    let start = t.find('"')?;
+    let end = t.rfind('"')?;
+    (end > start).then(|| t[start + 1..end].to_string())
+}
+
+fn proc_cmdline(pid: &str) -> String {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+        .unwrap_or_default()
+}
+
+fn pgrep_pids(pattern: &str, exact: bool) -> Vec<String> {
+    let mut args = vec!["-f"];
+    if exact {
+        args = vec!["-x"];
+    }
+    args.push(pattern);
+    let (ok, out) = cmd_run("pgrep", &args);
+    if !ok {
+        return Vec::new();
+    }
+    out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+fn log_tail(path: &str) -> String {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()))
+        .unwrap_or_default()
+}
+
+/// One-photo hardware diagnostics: every line is measured, and
+/// anything that cannot be measured says so with the reason.
+/// Shown in the monitor (refreshed) and Settings > このOSについて.
+fn diagnostics_text() -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(current_display_text());
+
+    // compositor
+    let picom_pids = pgrep_pids("picom", true);
+    if picom_pids.is_empty() {
+        let tail = log_tail("/tmp/picom.log");
+        lines.push(format!(
+            "コンポジタ(picom): 動いていません{}",
+            if tail.is_empty() {
+                "（/tmp/picom.log に記録なし）".to_string()
+            } else {
+                format!("（ログ末尾: {tail}）")
+            }
+        ));
+    } else {
+        let pid = &picom_pids[0];
+        let cmdline = proc_cmdline(pid);
+        let conf = std::fs::read_to_string("/etc/xdg/picom.conf").unwrap_or_default();
+        let backend = if cmdline.contains("--backend") {
+            cmdline
+                .split_whitespace()
+                .skip_while(|t| *t != "--backend")
+                .nth(1)
+                .unwrap_or("不明")
+                .to_string()
+        } else {
+            picom_conf_value(&conf, "backend")
+                .unwrap_or_else(|| "取得できません（picom.confにbackendなし）".into())
+        };
+        let vsync = picom_conf_value(&conf, "vsync")
+            .unwrap_or_else(|| "取得できません".into());
+        // Is a compositor actually owning the CM selection?
+        let (cm_ok, cm_out) = cmd_run("xprop", &["-root", "_NET_WM_CM_S0"]);
+        let cm = if cm_ok && cm_out.contains("window id") {
+            "所有者あり"
+        } else if cm_ok {
+            "所有者なし"
+        } else {
+            "取得できません（xprop失敗）"
+        };
+        lines.push(format!(
+            "コンポジタ(picom): 稼働中 pid={pid} backend={backend} vsync={vsync} CM:{cm}"
+        ));
+    }
+
+    // file-dialog portal
+    let portal = pgrep_pids("xdg-desktop-portal$", false);
+    let portal_gtk = pgrep_pids("xdg-desktop-portal-gtk", false);
+    let portals_conf = std::fs::read_to_string("/etc/xdg-desktop-portal/portals.conf")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.trim().strip_prefix("default=").map(|v| v.trim().to_string()))
+        })
+        .unwrap_or_else(|| "取得できません".into());
+    let dbus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        .map(|v| if v.is_empty() { "空".to_string() } else { "あり".to_string() })
+        .unwrap_or_else(|_| "なし".into());
+    if portal.is_empty() {
+        let tail = log_tail("/tmp/portal.log");
+        lines.push(format!(
+            "ファイルダイアログ(ポータル): 本体が動いていません（設定default={portals_conf}, D-Bus:{dbus}）{}",
+            if tail.is_empty() { String::new() } else { format!(" ログ末尾: {tail}") }
+        ));
+    } else {
+        lines.push(format!(
+            "ファイルダイアログ(ポータル): 本体pid={} GTKバックエンド:{} 設定default={} D-Bus:{}",
+            portal[0],
+            if portal_gtk.is_empty() {
+                "未起動（ダイアログ要求時に起動）".to_string()
+            } else {
+                format!("pid={}", portal_gtk[0])
+            },
+            portals_conf,
+            dbus
+        ));
+    }
+
+    // NVENC: encoder presence + GPU response. Presence alone is
+    // not proof an encode succeeds; the monitor has a real
+    // encode test button for that.
+    let (ff_ok, ff_out) = cmd_run("ffmpeg", &["-hide_banner", "-encoders"]);
+    let encoders = if ff_ok { nvenc_encoders(&ff_out) } else { Vec::new() };
+    let (smi_ok, smi_out) = cmd_run(
+        "nvidia-smi",
+        &["--query-gpu=name,driver_version", "--format=csv,noheader"],
+    );
+    let encode_lib = [
+        "/usr/lib/x86_64-linux-gnu/libnvidia-encode.so.1",
+        "/usr/lib/libnvidia-encode.so.1",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).exists());
+    lines.push(format!(
+        "NVENC: ffmpegエンコーダ[{}] nvidia-smi:{} libnvidia-encode:{}",
+        if !ff_ok {
+            "取得できません（ffmpeg実行失敗）".to_string()
+        } else if encoders.is_empty() {
+            "なし".to_string()
+        } else {
+            encoders.join(",")
+        },
+        if smi_ok && !smi_out.is_empty() {
+            smi_out.lines().next().unwrap_or("").trim().to_string()
+        } else {
+            format!("応答なし（{}）", smi_out.lines().next().unwrap_or("理由不明"))
+        },
+        if encode_lib { "あり" } else { "なし" }
+    ));
+
+    // Wi-Fi
+    let (dev_ok, dev_out) = cmd_run(
+        "nmcli",
+        &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"],
+    );
+    if !dev_ok {
+        lines.push(format!(
+            "Wi-Fi: 取得できません（nmcli失敗: {}）",
+            dev_out.lines().next().unwrap_or("理由不明")
+        ));
+    } else {
+        let wifi_devs: Vec<Vec<String>> = dev_out
+            .lines()
+            .map(parse_nmcli_terse)
+            .filter(|f| f.len() >= 3 && f[1] == "wifi")
+            .collect();
+        if wifi_devs.is_empty() {
+            lines.push("Wi-Fi: デバイスがありません".into());
+        } else {
+            for f in wifi_devs {
+                let conn = f.get(3).cloned().unwrap_or_default();
+                lines.push(format!(
+                    "Wi-Fi: {} 状態={}{}",
+                    f[0],
+                    f[2],
+                    if conn.is_empty() || conn == "--" {
+                        String::new()
+                    } else {
+                        format!(" 接続先={conn}")
+                    }
+                ));
+            }
+        }
+    }
+
+    // suspend capability: logind verdict + kernel states.
+    let (bus_ok, bus_out) = cmd_run(
+        "busctl",
+        &[
+            "call",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "CanSuspend",
+        ],
+    );
+    let can = if bus_ok {
+        parse_can_suspend(&bus_out)
+            .map(|v| match v.as_str() {
+                "yes" => "可".to_string(),
+                "na" => "不可（ハードウェア/カーネル未対応）".to_string(),
+                other => format!("{other}（要確認）"),
+            })
+            .unwrap_or_else(|| "取得できません（応答を解釈できません）".into())
+    } else {
+        format!(
+            "取得できません（busctl失敗: {}）",
+            bus_out.lines().next().unwrap_or("理由不明")
+        )
+    };
+    let power_state = std::fs::read_to_string("/sys/power/state")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "取得できません".into());
+    let mem_sleep = std::fs::read_to_string("/sys/power/mem_sleep")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "取得できません".into());
+    lines.push(format!(
+        "スリープ: logind判定={can} /sys/power/state=[{power_state}] mem_sleep=[{mem_sleep}]"
+    ));
+
+    // audio + IME quick state
+    let (vol_ok, vol_out) = cmd_run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]);
+    lines.push(format!(
+        "音量: {}",
+        if vol_ok && !vol_out.is_empty() {
+            vol_out.lines().next().unwrap_or("").trim().to_string()
+        } else {
+            "取得できません（PipeWire未起動？）".to_string()
+        }
+    ));
+    let (im_ok, im_out) = cmd_run("fcitx5-remote", &[]);
+    lines.push(format!(
+        "日本語入力(fcitx5): {}",
+        if im_ok {
+            match im_out.trim() {
+                "2" => "あ（日本語）".to_string(),
+                "1" => "A（直接入力）".to_string(),
+                other => format!("状態コード {other}"),
+            }
+        } else {
+            "動いていません（fcitx5-remote応答なし）".to_string()
+        }
+    ));
+
+    lines.join("\n")
+}
+
+/// Real NVENC encode test (5 frames of 320x240 test pattern to
+/// the null muxer). Returns a human verdict; never guesses.
+fn nvenc_encode_test() -> String {
+    let (ok, out) = cmd_run(
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=10",
+            "-frames:v",
+            "5",
+            "-c:v",
+            "h264_nvenc",
+            "-f",
+            "null",
+            "-",
+        ],
+    );
+    if ok {
+        "NVENC実エンコード: 成功（h264_nvencで5フレーム）".into()
+    } else {
+        format!(
+            "NVENC実エンコード: 失敗（{}）",
+            out.lines().last().unwrap_or("理由不明")
+        )
+    }
+}
+
+/// Split one `nmcli -t` line. nmcli escapes `:` and `\\` inside
+/// fields with a backslash; a plain split(':') mangles SSIDs
+/// that contain a colon.
+fn parse_nmcli_terse(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(n) => cur.push(n),
+                None => cur.push('\\'),
+            },
+            ':' => {
+                fields.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    fields.push(cur);
+    fields
+}
+
+#[cfg(test)]
+mod diag_tests {
+    use super::*;
+
+    #[test]
+    fn picom_conf_parse() {
+        let text = "# comment\nbackend = \"glx\";\nvsync = true;\nshadow = false;\n";
+        assert_eq!(picom_conf_value(text, "backend").as_deref(), Some("glx"));
+        assert_eq!(picom_conf_value(text, "vsync").as_deref(), Some("true"));
+        assert_eq!(picom_conf_value(text, "missing"), None);
+    }
+
+    #[test]
+    fn nvenc_list_parse() {
+        let text = " V..... libx264              libx264 H.264\n V....D h264_nvenc           NVIDIA NVENC H.264\n V....D hevc_nvenc           NVIDIA NVENC hevc\n A..... aac                  AAC\n";
+        assert_eq!(nvenc_encoders(text), vec!["h264_nvenc", "hevc_nvenc"]);
+        assert!(nvenc_encoders("").is_empty());
+    }
+
+    #[test]
+    fn can_suspend_parse() {
+        assert_eq!(parse_can_suspend("s \"yes\"").as_deref(), Some("yes"));
+        assert_eq!(parse_can_suspend("s \"na\"").as_deref(), Some("na"));
+        assert_eq!(parse_can_suspend("garbage"), None);
+    }
+
+    #[test]
+    fn nmcli_terse_escaped_colon() {
+        assert_eq!(
+            parse_nmcli_terse("*:My\\:SSID:82"),
+            vec!["*", "My:SSID", "82"]
+        );
+        assert_eq!(
+            parse_nmcli_terse("wlan0:wifi:connected:Home"),
+            vec!["wlan0", "wifi", "connected", "Home"]
+        );
+        assert_eq!(parse_nmcli_terse("a\\\\b:c"), vec!["a\\b", "c"]);
+    }
+}
+
 // ---------------------------------------------------------------- settings
 struct Settings {
     tab: usize,
@@ -1087,9 +1988,10 @@ fn cmd_out(cmd: &str, args: &[&str]) -> String {
 impl Settings {
     fn refresh_display(&mut self) {
         self.outputs = parse_xrandr(&cmd_out("xrandr", &["--query"]));
-        self.scale_pct = setting_get("scale_pct")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(100);
+        self.scale_pct = match setting_get("scale_pct").and_then(|s| s.parse::<u32>().ok()) {
+            Some(p @ (100 | 125 | 150 | 175 | 200)) => p,
+            _ => 100,
+        };
     }
 
     /// Apply mode (+rate when given). On failure, re-apply the
@@ -1107,60 +2009,119 @@ impl Settings {
             args.push(r);
         }
         let (ok, out) = cmd_run("xrandr", &args);
-        if ok {
-            setting_set("display_output", name);
-            setting_set("display_mode", mode);
-            match rate {
-                Some(r) => setting_set("display_rate", r),
-                None => setting_set("display_rate", ""),
+        self.refresh_display();
+        // Verify what the screen actually ended up at; xrandr
+        // exiting 0 is not proof the mode stuck.
+        let actual = self
+            .outputs
+            .iter()
+            .find(|o| o.name == name)
+            .map(|o| (o.current_mode.clone(), o.current_rate().map(str::to_string)));
+        let stuck = ok
+            && actual
+                .as_ref()
+                .map(|(m, r)| {
+                    m == mode
+                        && rate.map(|want| r.as_deref() == Some(want)).unwrap_or(true)
+                })
+                .unwrap_or(false);
+        if stuck {
+            let mut save_err = String::new();
+            for (k, v) in [
+                ("display_output", name),
+                ("display_mode", mode),
+                ("display_rate", rate.unwrap_or("")),
+            ] {
+                if let Err(e) = setting_set(k, v) {
+                    save_err = e;
+                }
             }
-            self.status = match rate {
-                Some(r) => format!("{name} を {mode} @ {r}Hz にしました（次回ログイン後も保持）"),
-                None => format!("{name} を {mode} にしました（次回ログイン後も保持）"),
+            self.status = if save_err.is_empty() {
+                match rate {
+                    Some(r) => format!("{name} を {mode} @ {r}Hz にしました（次回ログイン後も保持）"),
+                    None => format!("{name} を {mode} にしました（次回ログイン後も保持）"),
+                }
+            } else {
+                format!("表示は変更しましたが保存に失敗しました（次回ログインで戻ります）: {save_err}")
             };
         } else {
-            // revert to the previous mode/rate
-            if let Some((pm, pr)) = prev {
-                if !pm.is_empty() {
+            // Revert to the previous mode/rate and report whether
+            // the revert itself worked.
+            let mut revert_note = String::new();
+            if let Some((pm, pr)) = &prev {
+                if !pm.is_empty() && actual.as_ref().map(|(m, _)| m != pm).unwrap_or(false) {
                     let mut rargs = vec!["--output", name, "--mode", pm.as_str()];
                     if let Some(r) = pr.as_deref() {
                         rargs.push("--rate");
                         rargs.push(r);
                     }
-                    let _ = cmd_run("xrandr", &rargs);
+                    let (rok, rout) = cmd_run("xrandr", &rargs);
+                    revert_note = if rok {
+                        "元の表示に戻しました。".into()
+                    } else {
+                        format!("元の表示にも戻せませんでした: {rout}。")
+                    };
+                    self.refresh_display();
                 }
             }
-            self.status = format!("失敗したため元の表示に戻しました: {out}");
+            let actual_text = actual
+                .map(|(m, r)| format!("{m} @ {}Hz", r.unwrap_or_else(|| "不明".into())))
+                .unwrap_or_else(|| "不明".into());
+            self.status = format!(
+                "失敗しました（現在: {actual_text}）。{revert_note}{}",
+                if out.is_empty() { String::new() } else { out }
+            );
         }
-        self.refresh_display();
     }
 
     fn refresh_network(&mut self) {
-        let dev = cmd_out(
+        let (dev_ok, dev) = cmd_run(
             "nmcli",
             &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"],
         );
-        let ip = cmd_out("ip", &["-brief", "address"]);
-        self.net_text = format!("デバイス:\n{dev}\n\nアドレス:\n{ip}");
+        let (ip_ok, ip) = cmd_run("ip", &["-brief", "address"]);
+        self.net_text = format!(
+            "デバイス:\n{}\n\nアドレス:\n{}",
+            if dev_ok { dev } else { format!("取得できません（nmcli失敗: {dev}）") },
+            if ip_ok { ip } else { format!("取得できません（ip失敗: {ip}）") }
+        );
     }
 
     fn refresh_wifi(&mut self) {
         let _ = cmd_run("nmcli", &["device", "wifi", "rescan"]);
-        let text = cmd_out(
+        let (ok, text) = cmd_run(
             "nmcli",
             &["-t", "-f", "IN-USE,SSID,SIGNAL", "device", "wifi", "list"],
         );
         self.wifi_list.clear();
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split(':').collect();
-            if parts.len() >= 3 && !parts[1].is_empty() {
-                self.wifi_list.push((
-                    parts[1].to_string(),
-                    parts[2].to_string(),
-                    parts[0] == "*",
-                ));
+        if ok {
+            for line in text.lines() {
+                let parts = parse_nmcli_terse(line);
+                if parts.len() >= 3 && !parts[1].is_empty() {
+                    self.wifi_list.push((
+                        parts[1].clone(),
+                        parts[2].clone(),
+                        parts[0] == "*",
+                    ));
+                }
             }
         }
+    }
+
+    /// Connected Wi-Fi device name (for disconnect; the SSID is
+    /// not necessarily the connection profile name).
+    fn wifi_device(&self) -> Option<String> {
+        let (ok, out) = cmd_run(
+            "nmcli",
+            &["-t", "-f", "DEVICE,TYPE,STATE", "device"],
+        );
+        if !ok {
+            return None;
+        }
+        out.lines()
+            .map(parse_nmcli_terse)
+            .find(|f| f.len() >= 3 && f[1] == "wifi" && f[2] == "connected")
+            .map(|f| f[0].clone())
     }
 
     fn refresh_audio(&mut self) {
@@ -1330,20 +2291,35 @@ impl eframe::App for Settings {
                                 format!("{pct}%")
                             };
                             if ui.button(label).clicked() {
-                                self.scale_pct = pct;
-                                setting_set("scale_pct", &pct.to_string());
                                 // Xft.dpi drives winit/egui scaling for new windows
                                 let dpi = (96.0 * pct as f32 / 100.0) as u32;
-                                let _ = std::fs::write(
-                                    home().join(".Xresources"),
+                                let xres = home().join(".Xresources");
+                                let write_res = std::fs::write(
+                                    &xres,
                                     format!("Xft.dpi: {dpi}\n"),
                                 );
-                                let (ok, out) =
-                                    cmd_run("xrdb", &["-merge", &home().join(".Xresources").to_string_lossy()]);
-                                self.status = if ok {
-                                    format!("拡大率 {pct}% を保存しました（新しいウィンドウから有効、再ログインで全体に反映）")
-                                } else {
-                                    format!("保存しましたが xrdb 失敗: {out}")
+                                self.status = match write_res {
+                                    Err(e) => format!("失敗（.Xresourcesを書けません）: {e}"),
+                                    Ok(_) => {
+                                        let saved = setting_set("scale_pct", &pct.to_string());
+                                        let (ok, out) = cmd_run(
+                                            "xrdb",
+                                            &["-merge", &xres.to_string_lossy()],
+                                        );
+                                        match (saved, ok) {
+                                            (Ok(_), true) => {
+                                                self.scale_pct = pct;
+                                                format!("拡大率 {pct}% を保存しました（新しいウィンドウから有効、再ログインで全体に反映）")
+                                            }
+                                            (Ok(_), false) => {
+                                                self.scale_pct = pct;
+                                                format!("拡大率 {pct}% を保存しましたが今すぐの反映（xrdb）に失敗しました（再ログインで反映）: {out}")
+                                            }
+                                            (Err(e), _) => {
+                                                format!("保存に失敗しました: {e}")
+                                            }
+                                        }
+                                    }
                                 };
                             }
                         }
@@ -1376,14 +2352,28 @@ impl eframe::App for Settings {
                                 self.wifi_ssid = ssid.clone();
                             }
                             if *in_use && ui.button("切断").clicked() {
-                                let (ok, out) =
-                                    cmd_run("nmcli", &["connection", "down", ssid]);
-                                self.status = if ok {
-                                    format!("{ssid} を切断しました")
-                                } else {
-                                    format!("失敗: {out}")
+                                // Disconnect the device, not a
+                                // profile named after the SSID
+                                // (they often differ).
+                                let (ok, out) = match self.wifi_device() {
+                                    Some(dev) => cmd_run(
+                                        "nmcli",
+                                        &["device", "disconnect", &dev],
+                                    ),
+                                    None => (false, "接続中のWi-Fiデバイスが見つかりません".into()),
                                 };
                                 self.refresh();
+                                let still = self
+                                    .wifi_list
+                                    .iter()
+                                    .any(|(s2, _, u)| *u && s2 == ssid);
+                                self.status = if ok && !still {
+                                    format!("{ssid} を切断しました")
+                                } else if ok {
+                                    format!("切断コマンドは成功しましたが、まだ接続中と表示されています: {ssid}")
+                                } else {
+                                    format!("切断に失敗しました: {out}")
+                                };
                             }
                         });
                     }
@@ -1418,13 +2408,19 @@ impl eframe::App for Settings {
                                     ],
                                 )
                             };
-                            self.status = if ok {
+                            self.wifi_password.clear();
+                            self.refresh();
+                            let connected = self
+                                .wifi_list
+                                .iter()
+                                .any(|(s2, _, u)| *u && s2 == &ssid);
+                            self.status = if ok && connected {
                                 format!("{ssid} に接続しました")
+                            } else if ok {
+                                format!("接続コマンドは成功しましたが、{ssid} への接続を確認できません（電波/パスワードを確認）")
                             } else {
                                 format!("接続失敗: {out}")
                             };
-                            self.wifi_password.clear();
-                            self.refresh();
                         }
                         if ui.button("Wi-Fi再スキャン").clicked() {
                             self.refresh_wifi();
@@ -1434,11 +2430,12 @@ impl eframe::App for Settings {
                 2 => {
                     ui.heading("音");
                     let mut v = self.volume;
-                    if ui
-                        .add(egui::Slider::new(&mut v, 0.0..=1.0).text("音量"))
-                        .changed()
-                    {
+                    let slider = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).text("音量"));
+                    if slider.changed() {
                         self.volume = v;
+                    }
+                    if slider.drag_stopped() || (slider.changed() && !slider.dragged())
+                    {
                         let (ok, out) = cmd_run(
                             "wpctl",
                             &[
@@ -1447,8 +2444,14 @@ impl eframe::App for Settings {
                                 &format!("{v:.2}"),
                             ],
                         );
-                        if !ok {
+                        if ok {
+                            self.volume = v;
+                            if !self.status.is_empty() {
+                                self.status.clear();
+                            }
+                        } else {
                             self.status = format!("音量変更失敗（PipeWire未起動？）: {out}");
+                            self.refresh_audio();
                         }
                     }
                     ui.horizontal(|ui| {
@@ -1458,18 +2461,28 @@ impl eframe::App for Settings {
                             "ミュート"
                         };
                         if ui.button(label).clicked() {
-                            let _ = cmd_run(
+                            let was_muted = self.muted;
+                            let (ok, out) = cmd_run(
                                 "wpctl",
                                 &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
                             );
                             self.refresh_audio();
+                            self.status = if ok && self.muted != was_muted {
+                                if self.muted { "ミュートしました".into() } else { "ミュートを解除しました".into() }
+                            } else if ok {
+                                "ミュート状態が変わったことを確認できません".into()
+                            } else {
+                                format!("ミュート切替に失敗しました（PipeWire未起動？）: {out}")
+                            };
                         }
                         if ui.button("テスト音").clicked() {
-                            launch(
+                            self.status = match launch_result(
                                 "speaker-test",
                                 &["-t", "sine", "-f", "880", "-l", "1", "-P", "2"],
-                            );
-                            self.status = "テスト音を再生中（880Hz）".into();
+                            ) {
+                                Ok(_) => "テスト音を再生しています（880Hz。音が出ない場合は出力先を確認）".into(),
+                                Err(e) => format!("テスト音を再生できません: {e}"),
+                            };
                         }
                         if ui.button("再取得").clicked() {
                             self.refresh_audio();
@@ -1490,12 +2503,18 @@ impl eframe::App for Settings {
                             ));
                             if !is_default && ui.button("使う").clicked() {
                                 let (ok, out) = cmd_run("wpctl", &["set-default", id]);
-                                self.status = if ok {
+                                self.refresh_audio();
+                                let now_default = self
+                                    .sinks
+                                    .iter()
+                                    .any(|(i2, _, d)| i2 == id && *d);
+                                self.status = if ok && now_default {
                                     format!("出力先を {name} にしました")
+                                } else if ok {
+                                    format!("出力先の変更を確認できません（{name}）")
                                 } else {
                                     format!("失敗: {out}")
                                 };
-                                self.refresh_audio();
                             }
                         });
                     }
@@ -1507,12 +2526,15 @@ impl eframe::App for Settings {
                             .selectable_label(self.scheme_idx == i, s.name)
                             .clicked()
                         {
-                            self.scheme_idx = i;
-                            set_scheme(i);
-                            apply_theme(ctx, s);
-                            self.status =
-                                "保存しました（デスクトップとウィンドウ枠は次回ログインから）"
-                                    .into();
+                            self.status = match set_scheme(i) {
+                                Ok(_) => {
+                                    self.scheme_idx = i;
+                                    apply_theme(ctx, s);
+                                    "保存しました（デスクトップとウィンドウ枠は次回ログインから）"
+                                        .into()
+                                }
+                                Err(e) => format!("保存に失敗しました: {e}"),
+                            };
                         }
                     }
                     ui.separator();
@@ -1522,9 +2544,13 @@ impl eframe::App for Settings {
                         .enumerate()
                     {
                         if ui.selectable_label(self.wallpaper == i, *name).clicked() {
-                            self.wallpaper = i;
-                            setting_set("wallpaper", &i.to_string());
-                            self.status = "壁紙を変更しました（すぐ反映）".into();
+                            self.status = match setting_set("wallpaper", &i.to_string()) {
+                                Ok(_) => {
+                                    self.wallpaper = i;
+                                    "壁紙を変更しました（すぐ反映）".into()
+                                }
+                                Err(e) => format!("保存に失敗しました: {e}"),
+                            };
                         }
                     }
                 }
@@ -1542,10 +2568,14 @@ impl eframe::App for Settings {
                                     cmd_run("setxkbmap", &["-layout", code]);
                                 if ok {
                                     self.kb_layout = code.to_string();
-                                    setting_set("kb_layout", code);
-                                    self.status = format!(
-                                        "キーボード配列を {label} にしました（保持されます）"
-                                    );
+                                    self.status = match setting_set("kb_layout", code) {
+                                        Ok(_) => format!(
+                                            "キーボード配列を {label} にしました（保持されます）"
+                                        ),
+                                        Err(e) => format!(
+                                            "配列は変更しましたが保存に失敗しました（再ログインで戻ります）: {e}"
+                                        ),
+                                    };
                                 } else {
                                     self.status = format!("失敗: {out}");
                                 }
@@ -1556,14 +2586,27 @@ impl eframe::App for Settings {
                     ui.separator();
                     ui.heading("マウス");
                     let mut sp = self.mouse_speed;
-                    if ui
-                        .add(egui::Slider::new(&mut sp, -1.0..=1.0).text("ポインタ速度"))
-                        .changed()
+                    let slider = ui
+                        .add(egui::Slider::new(&mut sp, -1.0..=1.0).text("ポインタ速度"));
+                    if slider.changed() {
+                        self.mouse_speed = sp;
+                    }
+                    if slider.drag_stopped() || (slider.changed() && !slider.dragged())
                     {
                         self.mouse_speed = sp;
-                        setting_set("mouse_speed", &format!("{sp:.2}"));
-                        apply_mouse_speed(sp);
-                        self.status = "マウス速度を保存しました".into();
+                        let (applied, failed) = apply_mouse_speed(sp);
+                        self.status = match setting_set("mouse_speed", &format!("{sp:.2}")) {
+                            Err(e) => format!("保存に失敗しました: {e}"),
+                            Ok(_) if applied > 0 && failed == 0 => {
+                                format!("マウス速度を保存しました（{applied}台のポインタに適用）")
+                            }
+                            Ok(_) if applied > 0 => {
+                                format!("マウス速度を保存しました（{applied}台に適用、{failed}台は失敗）")
+                            }
+                            Ok(_) => {
+                                "マウス速度を保存しましたが、今のポインタには適用できませんでした（再ログインで適用）".into()
+                            }
+                        };
                     }
                 }
                 5 => {
@@ -1590,12 +2633,14 @@ impl eframe::App for Settings {
                                     "sudo",
                                     &["/usr/local/bin/aios-set-timezone", tz],
                                 );
-                                self.status = if ok {
+                                self.refresh_datetime();
+                                self.status = if ok && self.tz == tz {
                                     format!("タイムゾーンを {tz} にしました")
+                                } else if ok {
+                                    format!("変更を確認できません（現在: {}）", self.tz)
                                 } else {
                                     format!("失敗: {out}")
                                 };
-                                self.refresh_datetime();
                             }
                         }
                     });
@@ -1608,16 +2653,18 @@ impl eframe::App for Settings {
                                 if ntp { "ntp-on" } else { "ntp-off" },
                             ],
                         );
-                        self.status = if ok {
+                        self.refresh_datetime();
+                        self.status = if ok && self.ntp == ntp {
                             if ntp {
                                 "NTP同期を有効にしました".into()
                             } else {
                                 "NTP同期を無効にしました".into()
                             }
+                        } else if ok {
+                            "NTP設定の変更を確認できません".into()
                         } else {
                             format!("失敗: {out}")
                         };
-                        self.refresh_datetime();
                     }
                     if ui.button("再取得").clicked() {
                         self.refresh_datetime();
@@ -1655,28 +2702,45 @@ impl eframe::App for Settings {
                         } else if self.new_password != self.confirm_password {
                             self.status = "確認用パスワードが一致しません".into();
                         } else {
-                            self.status = crate::login::set_password(&self.new_password);
-                            // sync system password via helper (stdin)
-                            use std::io::Write;
-                            if let Ok(mut child) = std::process::Command::new("sudo")
-                                .arg("/usr/local/bin/aios-set-password")
-                                .stdin(std::process::Stdio::piped())
-                                .stdout(std::process::Stdio::null())
-                                .stderr(std::process::Stdio::null())
-                                .spawn()
-                            {
-                                if let Some(mut stdin) = child.stdin.take() {
-                                    // helper uses `read -r`, which fails
-                                    // on EOF without a trailing newline
-                                    let _ = writeln!(stdin, "{}", self.new_password);
-                                }
-                                let synced = child
-                                    .wait()
-                                    .map(|st| st.success())
-                                    .unwrap_or(false);
-                                if !synced {
-                                    self.status = "ログイン用パスワードは変更しましたが、システムパスワードの同期に失敗しました".into();
-                                }
+                            let login_res = crate::login::set_password(&self.new_password);
+                            if login_res.starts_with("失敗") {
+                                self.status = login_res;
+                            } else {
+                                // sync system password via helper (stdin)
+                                use std::io::Write;
+                                let synced = (|| -> Result<(), String> {
+                                    let mut child = std::process::Command::new("sudo")
+                                        .arg("/usr/local/bin/aios-set-password")
+                                        .stdin(std::process::Stdio::piped())
+                                        .stdout(std::process::Stdio::piped())
+                                        .stderr(std::process::Stdio::piped())
+                                        .spawn()
+                                        .map_err(|e| format!("同期ヘルパーを起動できません: {e}"))?;
+                                    if let Some(mut stdin) = child.stdin.take() {
+                                        // helper uses `read -r`, which fails
+                                        // on EOF without a trailing newline
+                                        writeln!(stdin, "{}", self.new_password)
+                                            .map_err(|e| format!("同期ヘルパーへ渡せません: {e}"))?;
+                                    }
+                                    let out = child
+                                        .wait_with_output()
+                                        .map_err(|e| e.to_string())?;
+                                    if out.status.success() {
+                                        Ok(())
+                                    } else {
+                                        Err(String::from_utf8_lossy(&out.stderr)
+                                            .trim()
+                                            .to_string())
+                                    }
+                                })();
+                                self.status = match synced {
+                                    Ok(_) => {
+                                        "パスワードを変更しました（ログイン用とシステム用）".into()
+                                    }
+                                    Err(e) => format!(
+                                        "ログイン用パスワードは変更しましたが、システムパスワードの同期に失敗しました: {e}"
+                                    ),
+                                };
                             }
                             self.cur_password.clear();
                             self.new_password.clear();
@@ -1709,10 +2773,18 @@ impl eframe::App for Settings {
                                 format!("{min}分")
                             };
                             if ui.button(label).clicked() {
-                                self.blank_min = min;
-                                setting_set("blank_min", &min.to_string());
-                                apply_blank(min);
-                                self.status = "保存しました".into();
+                                let applied = apply_blank(min);
+                                self.status = match setting_set("blank_min", &min.to_string()) {
+                                    Err(e) => format!("保存に失敗しました: {e}"),
+                                    Ok(_) if applied => {
+                                        self.blank_min = min;
+                                        "保存しました（今すぐ有効）".into()
+                                    }
+                                    Ok(_) => {
+                                        self.blank_min = min;
+                                        "保存しましたが今すぐの適用（xset）に失敗しました（再ログインで有効）".into()
+                                    }
+                                };
                             }
                         }
                     });
@@ -1721,7 +2793,11 @@ impl eframe::App for Settings {
                         None => {
                             ui.horizontal(|ui| {
                                 if ui.button("スリープ").clicked() {
-                                    launch("sudo", &["systemctl", "suspend"]);
+                                    if let Err(e) =
+                                        launch_result("sudo", &["systemctl", "suspend"])
+                                    {
+                                        self.status = format!("スリープできません: {e}");
+                                    }
                                 }
                                 if ui.button("再起動").clicked() {
                                     self.confirm_power = Some("reboot");
@@ -1739,7 +2815,11 @@ impl eframe::App for Settings {
                             });
                             ui.horizontal(|ui| {
                                 if ui.button("はい").clicked() {
-                                    launch("sudo", &["systemctl", action]);
+                                    if let Err(e) =
+                                        launch_result("sudo", &["systemctl", action])
+                                    {
+                                        self.status = format!("実行できません: {e}");
+                                    }
                                     self.confirm_power = None;
                                 }
                                 if ui.button("やめる").clicked() {
@@ -1767,7 +2847,9 @@ impl eframe::App for Settings {
                             ui.label("クリエイティブ・ワークステーション");
                         });
                     });
-                    ui.label(&self.about_text);
+                    ui.label(
+                        egui::RichText::new(&self.about_text).monospace().size(12.0),
+                    );
                     ui.label("搭載: Kirihari / Kasane / ファイルマネージャ / 端末 / ブラウザ");
                     ui.label("日本語入力: fcitx5 + mozc（Ctrl+Space / 半角・全角で切替）");
                 }
@@ -1781,39 +2863,58 @@ impl eframe::App for Settings {
     }
 }
 
-fn apply_mouse_speed(speed: f32) {
-    // libinput accel speed on every pointer device xinput lists
-    let text = cmd_out("xinput", &["list", "--id-only"]);
+/// Returns (devices applied, devices failed).
+fn apply_mouse_speed(speed: f32) -> (usize, usize) {
+    // libinput accel speed on every pointer device xinput lists.
+    // Keyboards also appear in the list and reject the property;
+    // only count devices that actually have it.
+    let (ok, text) = cmd_run("xinput", &["list", "--id-only"]);
+    if !ok {
+        return (0, 1);
+    }
+    let (mut applied, mut failed) = (0usize, 0usize);
     for id in text.lines() {
         let id = id.trim();
-        if !id.is_empty() {
-            let _ = cmd_run(
-                "xinput",
-                &[
-                    "set-prop",
-                    id,
-                    "libinput Accel Speed",
-                    &format!("{speed:.2}"),
-                ],
-            );
+        if id.is_empty() {
+            continue;
+        }
+        let (has, props) = cmd_run("xinput", &["list-props", id]);
+        if !has || !props.contains("libinput Accel Speed") {
+            continue;
+        }
+        let (ok, _) = cmd_run(
+            "xinput",
+            &[
+                "set-prop",
+                id,
+                "libinput Accel Speed",
+                &format!("{speed:.2}"),
+            ],
+        );
+        if ok {
+            applied += 1;
+        } else {
+            failed += 1;
         }
     }
+    (applied, failed)
 }
 
-fn apply_blank(min: u32) {
+fn apply_blank(min: u32) -> bool {
     if min == 0 {
-        let _ = cmd_run("xset", &["s", "off", "-dpms"]);
+        cmd_run("xset", &["s", "off", "-dpms"]).0
     } else {
         let secs = (min * 60).to_string();
-        let _ = cmd_run("xset", &["s", &secs, &secs]);
-        let _ = cmd_run("xset", &["dpms", &secs, &secs, &secs]);
+        let a = cmd_run("xset", &["s", &secs, &secs]).0;
+        let b = cmd_run("xset", &["dpms", &secs, &secs, &secs]).0;
+        a && b
     }
 }
 
 pub fn run_settings() -> eframe::Result {
     eframe::run_native(
         "設定",
-        options("設定", 780.0, 560.0),
+        options("設定", "creative-settings", 780.0, 560.0),
         Box::new(|cc| {
             init(&cc.egui_ctx);
             // About info gathered once (glxinfo/nvidia-smi are slow;
@@ -1844,7 +2945,8 @@ pub fn run_settings() -> eframe::Result {
             };
             let disk = cmd_out("df", &["-h", "/"]);
             let about_text = format!(
-                "カーネル: {kernel}\n{gl_line}\n{nv_line}\n\nディスク:\n{disk}"
+                "カーネル: {kernel}\n{gl_line}\n{nv_line}\n\n実機診断（実測）:\n{}\n\nディスク:\n{disk}",
+                diagnostics_text()
             );
             let mut s = Settings {
                 tab: 0,
@@ -1863,9 +2965,14 @@ pub fn run_settings() -> eframe::Result {
                     .position(|x| x.name == current_scheme().name)
                     .unwrap_or(0),
                 wallpaper: wallpaper_style(),
-                kb_layout: setting_get("kb_layout").unwrap_or_else(|| "jp".into()),
+                kb_layout: match setting_get("kb_layout").as_deref() {
+                    Some("us") => "us".into(),
+                    _ => "jp".into(),
+                },
                 mouse_speed: setting_get("mouse_speed")
-                    .and_then(|v| v.parse().ok())
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(-1.0, 1.0))
                     .unwrap_or(0.0),
                 tz: String::new(),
                 ntp: false,
@@ -1873,9 +2980,12 @@ pub fn run_settings() -> eframe::Result {
                 new_password: String::new(),
                 confirm_password: String::new(),
                 confirm_power: None,
-                blank_min: setting_get("blank_min")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0),
+                blank_min: match setting_get("blank_min")
+                    .and_then(|v| v.parse::<u32>().ok())
+                {
+                    Some(m @ (0 | 5 | 10 | 30)) => m,
+                    _ => 0,
+                },
                 about_text,
             };
             s.refresh();
@@ -1905,6 +3015,7 @@ struct Installer {
     log: Vec<String>,
     rx: Option<std::sync::mpsc::Receiver<String>>,
     finished: Option<bool>,
+    saw_done: bool,
 }
 
 impl Installer {
@@ -1913,7 +3024,11 @@ impl Installer {
         self.selected = None;
         self.understood = false;
         self.confirm_text.clear();
-        let text = cmd_out("sudo", &["/usr/local/bin/aios-install", "list"]);
+        let (list_ok, text) = cmd_run("sudo", &["/usr/local/bin/aios-install", "list"]);
+        if !list_ok {
+            self.status = format!("ディスク一覧を取得できません: {text}");
+            return;
+        }
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();
             if f.len() >= 6 && f[0].starts_with("/dev/") {
@@ -1941,6 +3056,7 @@ impl Installer {
         self.rx = Some(rx);
         self.running = true;
         self.finished = None;
+        self.saw_done = false;
         self.progress = 0.0;
         self.log.clear();
         self.status = "インストール中です。電源を切らないでください".into();
@@ -1959,8 +3075,11 @@ impl Installer {
                     if let Some(err) = c.stderr.take() {
                         let tx2 = tx.clone();
                         std::thread::spawn(move || {
+                            // stderr is not automatically failure
+                            // (warnings land there too); the exit
+                            // code decides. Log it verbatim.
                             for line in BufReader::new(err).lines().map_while(Result::ok) {
-                                let _ = tx2.send(format!("FAILED {line}"));
+                                let _ = tx2.send(format!("stderr: {line}"));
                             }
                         });
                     }
@@ -1995,19 +3114,29 @@ impl eframe::App for Installer {
                     }
                 } else if line == "__EXIT_OK__" {
                     self.running = false;
-                    self.finished = Some(true);
                     self.progress = 1.0;
-                    self.status = "インストールが完了しました。USBを抜いて再起動し、UEFIのブートメニューでインストール先ディスクを選んでください".into();
+                    if self.saw_done {
+                        self.finished = Some(true);
+                        self.status = "インストールが完了しました。USBを抜いて再起動し、UEFIのブートメニューでインストール先ディスクを選んでください".into();
+                    } else {
+                        // Exit 0 without the DONE marker: do not
+                        // claim a verified install.
+                        self.finished = Some(false);
+                        self.status = "インストーラーは終了しましたが完了マーカー（DONE）を確認できません。対象ディスクの状態を下の記録で確認してください".into();
+                    }
                 } else if line == "__EXIT_NG__" {
                     self.running = false;
                     if self.finished.is_none() {
                         self.finished = Some(false);
                     }
                 } else if let Some(m) = line.strip_prefix("FAILED ") {
+                    self.saw_done = false;
                     self.finished = Some(false);
                     self.status = format!("失敗しました: {m}");
                     self.log.push(line);
-                } else if line != "DONE" {
+                } else if line == "DONE" {
+                    self.saw_done = true;
+                } else {
                     self.log.push(line);
                     if self.log.len() > 200 {
                         self.log.remove(0);
@@ -2093,7 +3222,7 @@ impl eframe::App for Installer {
 pub fn run_installer() -> eframe::Result {
     eframe::run_native(
         "インストーラー",
-        options("内蔵ディスクへインストール", 720.0, 640.0),
+        options("内蔵ディスクへインストール", "creative-installer", 720.0, 640.0),
         Box::new(|cc| {
             init(&cc.egui_ctx);
             let mut inst = Installer {
@@ -2107,6 +3236,7 @@ pub fn run_installer() -> eframe::Result {
                 log: Vec::new(),
                 rx: None,
                 finished: None,
+                saw_done: false,
             };
             inst.refresh();
             Ok(Box::new(inst))

@@ -385,6 +385,42 @@ pub fn pick_encoder(available: &HashSet<String>, requested: Option<&str>) -> Opt
         .map(|name| name.to_string())
 }
 
+/// Resolves the encoder for an actual export. Unlike
+/// [`pick_encoder`] (UI display of the auto choice), an explicitly
+/// requested encoder that ffmpeg does not offer is a clear error
+/// naming the request and what is available — silently encoding
+/// with a different encoder would misreport what happened. With
+/// no request, auto-selects QSV → NVENC → VAAPI → libx264; when
+/// none exists that is also a clear error.
+pub fn resolve_encoder(
+    available: &HashSet<String>,
+    requested: Option<&str>,
+) -> Result<String, MediaError> {
+    if let Some(req) = requested {
+        if available.contains(req) {
+            return Ok(req.to_string());
+        }
+        let mut offered: Vec<&str> = ENCODER_PREFERENCE
+            .iter()
+            .filter(|name| available.contains(**name))
+            .copied()
+            .collect();
+        if offered.is_empty() {
+            offered.push("なし");
+        }
+        return Err(MediaError::ExportFailed(format!(
+            "指定されたエンコーダ {req} がこのFFmpegで利用できません（利用可能: {}）。デリバーページでエンコーダを「自動」に戻すか、利用可能なものを選んでください",
+            offered.join(", ")
+        )));
+    }
+    pick_encoder(available, None).ok_or_else(|| {
+        MediaError::ExportFailed(
+            "利用できるH.264エンコーダがありません（h264_qsv / h264_nvenc / h264_vaapi / libx264）"
+                .into(),
+        )
+    })
+}
+
 fn encoder_args(encoder: &str) -> Vec<&'static str> {
     match encoder {
         "libx264" => vec!["-preset", "medium", "-crf", "18"],
@@ -538,8 +574,19 @@ fn run_export_once(
         return Err(MediaError::Cancelled);
     }
     if status.success() {
-        progress(1.0);
-        Ok(())
+        // A zero exit with a missing/empty file is not a finished
+        // export; surface it as a failure (the CPU retry then gets
+        // its chance when a hardware encoder produced nothing).
+        match std::fs::metadata(out_path) {
+            Ok(meta) if meta.len() > 0 => {
+                progress(1.0);
+                Ok(())
+            }
+            _ => Err(MediaError::ExportFailed(format!(
+                "{encoder} は終了しましたが出力ファイルがありません: {}",
+                out_path.display()
+            ))),
+        }
     } else {
         let tail: Vec<&str> = stderr.lines().rev().take(12).collect();
         let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -562,11 +609,7 @@ pub fn export_mp4(
     let plan = build_export_plan_with(project, options.loudnorm)?;
     ensure_text_renders(&plan.text_renders)?;
     let available = list_encoders(tools)?;
-    let encoder = pick_encoder(&available, options.encoder.as_deref()).ok_or_else(|| {
-        MediaError::ExportFailed(
-            "利用できるH.264エンコーダがありません（h264_qsv / h264_nvenc / h264_vaapi / libx264）".into(),
-        )
-    })?;
+    let encoder = resolve_encoder(&available, options.encoder.as_deref())?;
 
     match run_export_once(tools, project, &plan, &encoder, out_path, options, progress) {
         Ok(()) => Ok(ExportReport {
@@ -581,16 +624,26 @@ pub fn export_mp4(
                 let _ = std::fs::remove_file(out_path);
                 return Err(MediaError::Cancelled);
             }
-            if encoder != "libx264" && available.contains("libx264") {
-                run_export_once(
+            if encoder != "libx264"
+                && available.contains("libx264")
+                && matches!(first_error, MediaError::ExportFailed(_))
+            {
+                // Hardware encoder failed at runtime (driver/GPU):
+                // retry once on CPU. If that also fails, report
+                // BOTH errors so the original cause is not hidden.
+                match run_export_once(
                     tools, project, &plan, "libx264", out_path, options, progress,
-                )?;
-                Ok(ExportReport {
-                    encoder: "libx264".to_string(),
-                    retried_with_cpu: true,
-                    duration: plan.duration,
-                    output_path: out_path.to_path_buf(),
-                })
+                ) {
+                    Ok(()) => Ok(ExportReport {
+                        encoder: "libx264".to_string(),
+                        retried_with_cpu: true,
+                        duration: plan.duration,
+                        output_path: out_path.to_path_buf(),
+                    }),
+                    Err(cpu_error) => Err(MediaError::ExportFailed(format!(
+                        "{encoder} での書き出しに失敗し、libx264 での再試行も失敗しました。\n[{encoder}] {first_error}\n[libx264] {cpu_error}"
+                    ))),
+                }
             } else {
                 Err(first_error)
             }
@@ -685,5 +738,25 @@ mod loudness_tests {
         assert!((report.true_peak_dbtp - -3.21).abs() < 1e-9);
         assert!((report.loudness_range_lu - 7.50).abs() < 1e-9);
         assert!(parse_loudnorm_json("no json here").is_none());
+    }
+
+    #[test]
+    fn resolve_encoder_explicit_missing_is_error() {
+        let available: HashSet<String> = ["libx264".to_string()].into_iter().collect();
+        // Explicit request ffmpeg cannot honour: clear error, no
+        // silent substitution.
+        let err = resolve_encoder(&available, Some("h264_nvenc")).unwrap_err();
+        assert!(err.to_string().contains("h264_nvenc"), "{err}");
+        assert!(err.to_string().contains("libx264"), "{err}");
+        // Auto and satisfiable explicit requests resolve.
+        assert_eq!(resolve_encoder(&available, None).unwrap(), "libx264");
+        assert_eq!(
+            resolve_encoder(&available, Some("libx264")).unwrap(),
+            "libx264"
+        );
+        // Nothing available at all: error either way.
+        let none: HashSet<String> = HashSet::new();
+        assert!(resolve_encoder(&none, None).is_err());
+        assert!(resolve_encoder(&none, Some("libx264")).is_err());
     }
 }

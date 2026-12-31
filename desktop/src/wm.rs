@@ -17,6 +17,42 @@ const BORDER: i32 = 6;
 const TITLE: i32 = 28;
 const BTN: i32 = 22;
 
+/// Work area reserved for the shell (v0.3.5): maximised windows
+/// must not cover the Toolchest (top-left, 14px margin + 196px
+/// wide) or the Desks bar (bottom-left, 44px tall at 14px from
+/// the bottom). The shell is one fullscreen window, so raising
+/// it above a maximised app would hide the app behind the
+/// painted desktop; reserving the strips is the honest fix and
+/// keeps the Indigo layout. Fullscreen (video) still uses the
+/// whole screen. On small screens the reservation shrinks so
+/// the window stays usable.
+pub const WORK_LEFT: i32 = 224;
+pub const WORK_BOTTOM: i32 = 72;
+
+/// Client geometry (x, y, w, h) for a maximised window.
+pub fn maximised_geom(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
+    let left = if screen_w >= 900 { WORK_LEFT } else { 0 };
+    let bottom = if screen_h >= 600 { WORK_BOTTOM } else { 0 };
+    (
+        left + BORDER,
+        TITLE + BORDER,
+        (screen_w - left - BORDER * 2).max(200),
+        (screen_h - bottom - TITLE - BORDER * 2).max(150),
+    )
+}
+
+/// _NET_WORKAREA value: x, y, width, height.
+pub fn workarea(screen_w: i32, screen_h: i32) -> [u32; 4] {
+    let left = if screen_w >= 900 { WORK_LEFT } else { 0 };
+    let bottom = if screen_h >= 600 { WORK_BOTTOM } else { 0 };
+    [
+        left as u32,
+        0,
+        (screen_w - left).max(0) as u32,
+        (screen_h - bottom).max(0) as u32,
+    ]
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum DragKind {
     Move,
@@ -51,6 +87,9 @@ struct Wm {
     atoms: HashMap<&'static str, Atom>,
     drag: Option<(Window, DragKind, i32, i32, i32, i32, i32, i32)>, // win,kind,startx,starty,orig x,y,w,h
     cascade: i32,
+    /// Most-recently-used window order for Alt-Tab.
+    mru: Vec<Window>,
+    last_title_click: Option<(Window, std::time::Instant)>,
 }
 
 fn rgb(c: egui::Color32) -> u32 {
@@ -109,7 +148,6 @@ impl Wm {
     fn is_special(&self, win: Window) -> bool {
         let class = self.wm_class(win);
         let title = self.get_title(win);
-        eprintln!("wm manage check: class={class:?} title={title:?}");
         class.contains("creative-shell")
             || class.contains("creative-login")
             || title == "ログイン"
@@ -384,6 +422,10 @@ impl Wm {
         let old = self.focused;
         self.focused = win;
         if let Some(w) = win {
+            self.mru.retain(|x| *x != w);
+            self.mru.insert(0, w);
+        }
+        if let Some(w) = win {
             let _ = self
                 .conn
                 .set_input_focus(InputFocus::PARENT, w, x11rb::CURRENT_TIME);
@@ -448,10 +490,11 @@ impl Wm {
         if h < 150 {
             h = 600;
         }
-        w = w.min(self.screen_w - 40);
-        h = h.min(self.screen_h - 80);
+        let (wx, _wy, ww, wh) = maximised_geom(self.screen_w, self.screen_h);
+        w = w.min(ww).max(200);
+        h = h.min(wh).max(150);
         self.cascade = (self.cascade + 36) % 240;
-        let x = ((self.screen_w - w) / 2 + self.cascade - 120).max(BORDER + 4);
+        let x = ((self.screen_w - w) / 2 + self.cascade - 120).max(wx + 4);
         let y = ((self.screen_h - h) / 2 + self.cascade - 80).max(TITLE + BORDER + 30);
         let frame = self.conn.generate_id().unwrap_or(0);
         if frame == 0 {
@@ -520,6 +563,7 @@ impl Wm {
     }
 
     fn unmanage(&mut self, win: Window) {
+        self.mru.retain(|x| *x != win);
         if let Some(c) = self.clients.remove(&win) {
             self.frame_to_client.remove(&c.frame);
             let _ = self.conn.destroy_window(c.frame);
@@ -602,10 +646,18 @@ impl Wm {
         let _ = self.conn.flush();
     }
 
-    fn toggle_maximise(&mut self, win: Window) {
+    fn set_maximised(&mut self, win: Window, want: bool) {
         let (sw, sh) = (self.screen_w, self.screen_h);
         if let Some(c) = self.clients.get_mut(&win) {
-            if c.maximised {
+            if want && !c.maximised && !c.fullscreen {
+                c.saved = (c.x, c.y, c.w, c.h);
+                let (x, y, w, h) = maximised_geom(sw, sh);
+                c.x = x;
+                c.y = y;
+                c.w = w;
+                c.h = h;
+                c.maximised = true;
+            } else if !want && c.maximised {
                 let (x, y, w, h) = c.saved;
                 c.x = x;
                 c.y = y;
@@ -613,17 +665,49 @@ impl Wm {
                 c.h = h;
                 c.maximised = false;
             } else {
-                c.saved = (c.x, c.y, c.w, c.h);
-                c.x = BORDER;
-                c.y = TITLE + BORDER;
-                c.w = sw - BORDER * 2;
-                c.h = sh - TITLE - BORDER * 2;
-                c.maximised = true;
+                return;
             }
+        } else {
+            return;
         }
         self.apply_geom(win);
         self.draw_frame(win);
+        self.update_net_state(win);
         let _ = self.conn.flush();
+    }
+
+    fn toggle_maximise(&mut self, win: Window) {
+        let want = self
+            .clients
+            .get(&win)
+            .map(|c| !c.maximised)
+            .unwrap_or(false);
+        self.set_maximised(win, want);
+    }
+
+    /// Keep _NET_WM_STATE on the client truthful (maximised /
+    /// fullscreen), so apps that read it back see reality.
+    fn update_net_state(&mut self, win: Window) {
+        let (maximised, fullscreen) = match self.clients.get(&win) {
+            Some(c) => (c.maximised, c.fullscreen),
+            None => return,
+        };
+        let state_atom = self.atom("_NET_WM_STATE");
+        let mut atoms = Vec::new();
+        if fullscreen {
+            atoms.push(self.atom("_NET_WM_STATE_FULLSCREEN"));
+        }
+        if maximised {
+            atoms.push(self.atom("_NET_WM_STATE_MAXIMIZED_HORZ"));
+            atoms.push(self.atom("_NET_WM_STATE_MAXIMIZED_VERT"));
+        }
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            win,
+            state_atom,
+            AtomEnum::ATOM,
+            &atoms,
+        );
     }
 
     fn minimise(&mut self, win: Window) {
@@ -797,7 +881,16 @@ impl Wm {
                         }
                     } else if e.type_ == net_state && self.clients.contains_key(&e.window) {
                         let fullscreen_atom = self.atom("_NET_WM_STATE_FULLSCREEN");
+                        let max_h = self.atom("_NET_WM_STATE_MAXIMIZED_HORZ");
+                        let max_v = self.atom("_NET_WM_STATE_MAXIMIZED_VERT");
                         let data = e.data.as_data32();
+                        if data[1] == max_h || data[2] == max_h
+                            || data[1] == max_v || data[2] == max_v
+                        {
+                            let cur = self.clients[&e.window].maximised;
+                            let want = data[0] == 1 || (data[0] == 2 && !cur);
+                            self.set_maximised(e.window, want);
+                        }
                         if data[1] == fullscreen_atom || data[2] == fullscreen_atom {
                             let want = data[0] == 1 || (data[0] == 2 && !self.clients[&e.window].fullscreen);
                             let (sw, sh) = (self.screen_w, self.screen_h);
@@ -820,6 +913,7 @@ impl Wm {
                             }
                             self.apply_geom(e.window);
                             self.draw_frame(e.window);
+                            self.update_net_state(e.window);
                             let _ = self.conn.flush();
                         }
                     }
@@ -847,6 +941,25 @@ impl Wm {
                                         _ => self.close_client(win),
                                     }
                                 }
+                            }
+                        }
+                        if !handled && e.detail == 1 && ly < TITLE + BORDER {
+                            // Double-click on the title bar toggles
+                            // maximise (work-area sized).
+                            let now = std::time::Instant::now();
+                            let double = self
+                                .last_title_click
+                                .map(|(w, t)| {
+                                    w == win
+                                        && now.duration_since(t)
+                                            < std::time::Duration::from_millis(400)
+                                })
+                                .unwrap_or(false);
+                            self.last_title_click = Some((win, now));
+                            if double {
+                                self.last_title_click = None;
+                                self.toggle_maximise(win);
+                                handled = true;
                             }
                         }
                         if !handled && e.detail == 1 {
@@ -913,15 +1026,20 @@ impl Wm {
                         if let Some(c) = self.clients.get_mut(&win) {
                             match kind {
                                 DragKind::Move => {
-                                    c.x = ox + dx;
-                                    c.y = (oy + dy).max(TITLE + BORDER);
+                                    // Keep at least part of the
+                                    // title bar on screen so the
+                                    // window can always be grabbed
+                                    // back.
+                                    c.x = (ox + dx).clamp(-(ow - 80), self.screen_w - 80);
+                                    c.y = (oy + dy)
+                                        .clamp(TITLE + BORDER, self.screen_h - 40);
                                 }
                                 DragKind::Resize(mask) => {
                                     if mask & 2 != 0 {
-                                        c.w = (ow + dx).max(240);
+                                        c.w = (ow + dx).clamp(240, self.screen_w);
                                     }
                                     if mask & 8 != 0 {
-                                        c.h = (oh + dy).max(160);
+                                        c.h = (oh + dy).clamp(160, self.screen_h);
                                     }
                                     if mask & 1 != 0 {
                                         let nw = (ow - dx).max(240);
@@ -964,13 +1082,19 @@ impl Wm {
                     // Alt-Tab (keycode 23 on evdev) / Alt-F4 (70)
                     let alt = e.state.contains(KeyButMask::MOD1);
                     if alt && e.detail == 23 {
-                        let mut wins: Vec<Window> = self
-                            .clients
+                        // MRU order: first Alt-Tab goes to the
+                        // previously used window.
+                        let wins: Vec<Window> = self
+                            .mru
                             .iter()
-                            .filter(|(_, c)| c.desk == self.desk && !c.minimised)
-                            .map(|(w, _)| *w)
+                            .copied()
+                            .filter(|w| {
+                                self.clients
+                                    .get(w)
+                                    .map(|c| c.desk == self.desk && !c.minimised)
+                                    .unwrap_or(false)
+                            })
                             .collect();
-                        wins.sort();
                         if wins.len() > 1 {
                             let idx = self
                                 .focused
@@ -1041,32 +1165,47 @@ pub fn run_wm() -> Result<(), Box<dyn std::error::Error>> {
         atoms: HashMap::new(),
         drag: None,
         cascade: 0,
+        mru: Vec::new(),
+        last_title_click: None,
     };
     // EWMH supported list
     let supported = wm.atom("_NET_SUPPORTED");
-    let names = [
+    let names: [&'static str; 9] = [
         "_NET_WM_NAME",
         "_NET_CLOSE_WINDOW",
         "_NET_ACTIVE_WINDOW",
         "_NET_WM_STATE",
         "_NET_WM_STATE_FULLSCREEN",
+        "_NET_WM_STATE_MAXIMIZED_HORZ",
+        "_NET_WM_STATE_MAXIMIZED_VERT",
+        "_NET_WORKAREA",
+        "_NET_WM_PID",
     ];
-    let mut atoms = Vec::new();
-    for n in names {
-        atoms.push(wm.atom(match n {
-            "_NET_WM_NAME" => "_NET_WM_NAME",
-            "_NET_CLOSE_WINDOW" => "_NET_CLOSE_WINDOW",
-            "_NET_ACTIVE_WINDOW" => "_NET_ACTIVE_WINDOW",
-            "_NET_WM_STATE" => "_NET_WM_STATE",
-            _ => "_NET_WM_STATE_FULLSCREEN",
-        }));
-    }
+    let atoms: Vec<Atom> = names.iter().map(|n| wm.atom(n)).collect();
     let _ = wm.conn.change_property32(
         PropMode::REPLACE,
         root,
         supported,
         AtomEnum::ATOM,
         &atoms,
+    );
+    let wa = wm.atom("_NET_WORKAREA");
+    let _ = wm.conn.change_property32(
+        PropMode::REPLACE,
+        root,
+        wa,
+        AtomEnum::CARDINAL,
+        &workarea(sw, sh),
+    );
+    // Marker so activate_by_class_or_pid knows a WM will honour
+    // _NET_ACTIVE_WINDOW (otherwise it raises directly).
+    let running = wm.atom("_CREATIVE_WM_RUNNING");
+    let _ = wm.conn.change_property32(
+        PropMode::REPLACE,
+        root,
+        running,
+        AtomEnum::CARDINAL,
+        &[1],
     );
     let _ = wm.conn.flush();
     wm.run();
@@ -1217,4 +1356,172 @@ pub fn screenshot() -> Result<String, String> {
     }
     writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+/// Case-insensitive WM_CLASS substring match. WM_CLASS is
+/// "instance\0class\0"; either part may match.
+pub fn class_matches(wm_class: &str, hint: &str) -> bool {
+    if hint.is_empty() {
+        return false;
+    }
+    wm_class
+        .to_lowercase()
+        .contains(&hint.to_lowercase())
+}
+
+fn get_class_conn(conn: &RustConnection, win: Window) -> String {
+    if let Ok(cookie) = conn.get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::ANY, 0, 256) {
+        if let Ok(reply) = cookie.reply() {
+            return String::from_utf8_lossy(&reply.value).replace('\0', " ");
+        }
+    }
+    String::new()
+}
+
+fn get_pid_conn(conn: &RustConnection, win: Window) -> Option<u32> {
+    let atom = conn
+        .intern_atom(false, b"_NET_WM_PID")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let reply = conn
+        .get_property(false, win, atom, AtomEnum::ANY, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    (reply.value.len() >= 4)
+        .then(|| u32::from_ne_bytes(reply.value[..4].try_into().unwrap()))
+}
+
+/// Find a window by WM_CLASS substring or _NET_WM_PID and bring
+/// it to front. Title is never used: Firefox's title is the page
+/// title, so title search silently failed to raise it (v0.3.4).
+/// Returns true only when a matching window was found and the
+/// activation request was sent (or applied directly when no WM
+/// is running to honour it).
+pub fn activate_by_class_or_pid(class_hint: &str, pid: Option<u32>) -> bool {
+    activate_match(class_hint, pid, None)
+}
+
+/// As activate_by_class_or_pid, plus an exact-title match used
+/// only for AiOS's own apps (fixed titles). External apps must
+/// never be matched by title.
+pub fn activate_match(
+    class_hint: &str,
+    pid: Option<u32>,
+    exact_title: Option<&str>,
+) -> bool {
+    let Ok((conn, screen_num)) = x11rb::connect(None) else {
+        return false;
+    };
+    let root = conn.setup().roots[screen_num].root;
+    // Candidate windows: top-level windows and their children
+    // (our WM reparents clients into frame windows).
+    let mut candidates: Vec<Window> = Vec::new();
+    if let Ok(cookie) = conn.query_tree(root) {
+        if let Ok(reply) = cookie.reply() {
+            for win in reply.children {
+                candidates.push(win);
+                if let Ok(c) = conn.query_tree(win) {
+                    if let Ok(r) = c.reply() {
+                        candidates.extend(r.children);
+                    }
+                }
+            }
+        }
+    }
+    let mut found: Option<Window> = None;
+    for win in candidates {
+        let class = get_class_conn(&conn, win);
+        if class.contains("creative-shell") || class.contains("creative-login") {
+            continue;
+        }
+        let title = get_title_conn(&conn, win);
+        if title == "デスクトップ" || title == "ログイン" {
+            continue;
+        }
+        let pid_match = pid.is_some() && get_pid_conn(&conn, win) == pid;
+        let title_match = exact_title.map(|t| title == t).unwrap_or(false);
+        if pid_match || class_matches(&class, class_hint) || title_match {
+            // Prefer a pid match over a class-only match: keep
+            // scanning when this is class-only and a pid was given.
+            if pid_match {
+                found = Some(win);
+                break;
+            }
+            if found.is_none() {
+                found = Some(win);
+            }
+        }
+    }
+    let Some(win) = found else {
+        return false;
+    };
+    // Is our WM running to honour _NET_ACTIVE_WINDOW (desk
+    // switch, un-minimise, focus, raise)?
+    let wm_running = conn
+        .intern_atom(false, b"_CREATIVE_WM_RUNNING")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| {
+            conn.get_property(false, root, r.atom, AtomEnum::ANY, 0, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+        })
+        .map(|r| r.value.len() >= 4)
+        .unwrap_or(false);
+    if wm_running {
+        activate_window(win);
+        true
+    } else {
+        // No WM: raise + focus directly (best effort, but only
+        // report success when the requests were accepted).
+        let raised = conn
+            .configure_window(
+                win,
+                &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+            )
+            .is_ok();
+        let _ = conn.map_window(win);
+        let _ = conn.set_input_focus(InputFocus::PARENT, win, x11rb::CURRENT_TIME);
+        let _ = conn.flush();
+        raised
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maximised_leaves_toolchest_and_desks_visible() {
+        // 1920x1080: Toolchest ends at x=210, Desks bar top at
+        // y=1080-58. The maximised frame must start right of the
+        // Toolchest and end above the Desks bar.
+        let (x, y, w, h) = maximised_geom(1920, 1080);
+        assert!(x - BORDER >= 210, "frame left {} covers Toolchest", x - BORDER);
+        assert!(
+            y + h + BORDER <= 1080 - 58,
+            "frame bottom {} covers Desks bar",
+            y + h + BORDER
+        );
+        assert_eq!(workarea(1920, 1080), [224, 0, 1920 - 224, 1080 - 72]);
+    }
+
+    #[test]
+    fn maximised_small_screen_stays_usable() {
+        let (_x, _y, w, h) = maximised_geom(800, 480);
+        assert!(w >= 700 && h >= 380);
+    }
+
+    #[test]
+    fn class_matching() {
+        assert!(class_matches("Navigator firefox-esr", "firefox"));
+        assert!(class_matches("firefox Firefox", "FIREFOX"));
+        assert!(class_matches("creative-fm creative-fm", "creative-fm"));
+        assert!(!class_matches("Alacritty Alacritty", "firefox"));
+        assert!(!class_matches("", "firefox"));
+        assert!(!class_matches("firefox", ""));
+    }
 }

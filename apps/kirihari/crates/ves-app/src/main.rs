@@ -838,7 +838,7 @@ struct QueueJobUi {
 
 enum QueueMsg {
     Event(ves_media::QueueEvent),
-    Report(usize, String),
+    Report(usize, String, bool),
     Loudness(usize, Result<ves_media::LoudnessReport, String>),
     AllDone,
 }
@@ -1352,7 +1352,7 @@ impl App {
             proxy_rx,
             show_subtitle_panel: std::env::var("VES_SUBTITLE_PANEL").is_ok(),
             sub_language: SubLang::Ja,
-            sub_model: ves_media::WhisperModel::Small,
+            sub_model: ves_media::default_whisper_model(&ves_media::default_app_data_dir()),
             sub_style: 0,
             sub_job: None,
             sub_last_result: None,
@@ -2950,7 +2950,11 @@ impl App {
         else {
             return;
         };
-        let bytes = match std::fs::read(&path) {
+        self.import_srt_path(&path);
+    }
+
+    fn import_srt_path(&mut self, path: &Path) {
+        let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
                 self.set_status(format!("SRTを読めませんでした: {e}"));
@@ -3045,13 +3049,24 @@ impl App {
                     ));
                 }
                 if !status.is_ready(self.sub_model) {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(230, 170, 60),
-                        format!(
+                    let model_present = status
+                        .models
+                        .iter()
+                        .any(|(m, _, _)| *m == self.sub_model);
+                    let msg = match (status.cli_path.is_some(), model_present) {
+                        (true, false) => format!(
+                            "初回生成時にモデル（{}）をダウンロードします。回線状況により時間がかかります。",
+                            fmt_bytes(self.sub_model.approx_size_bytes())
+                        ),
+                        (false, true) => {
+                            "whisper-cli が見つかりません（同梱/PATH/アプリデータのいずれにもありません）。".to_string()
+                        }
+                        _ => format!(
                             "初回生成時は whisper.cpp 本体とモデル（{}）をダウンロードします。回線状況により時間がかかります。",
                             fmt_bytes(self.sub_model.approx_size_bytes())
                         ),
-                    );
+                    };
+                    ui.colored_label(egui::Color32::from_rgb(230, 170, 60), msg);
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -3831,10 +3846,6 @@ impl App {
     }
 
     fn add_media_files(&mut self) {
-        let Some(tools) = self.tools.clone() else {
-            self.set_status("FFmpegが無いため素材を追加できません");
-            return;
-        };
         let Some(files) = rfd::FileDialog::new()
             .set_title("素材を追加")
             .add_filter(
@@ -3848,7 +3859,19 @@ impl App {
         else {
             return;
         };
-        let mut added = 0;
+        self.add_media_paths(files);
+    }
+
+    /// Shared import path for the file dialog and drag & drop.
+    /// Partial failures are reported as such (a success count must
+    /// never overwrite the failure message).
+    fn add_media_paths(&mut self, files: Vec<PathBuf>) {
+        let Some(tools) = self.tools.clone() else {
+            self.set_status("FFmpegが無いため素材を追加できません");
+            return;
+        };
+        let mut added = 0usize;
+        let mut failures: Vec<String> = Vec::new();
         for file in files {
             match ves_media::probe_media(&tools, &file) {
                 Ok(info) => {
@@ -3869,12 +3892,111 @@ impl App {
                     }
                     added += 1;
                 }
-                Err(e) => self.set_status(e.to_string()),
+                Err(e) => failures.push(format!(
+                    "{}: {e}",
+                    file.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.display().to_string())
+                )),
             }
         }
-        if added > 0 {
-            self.set_status(format!("{added} 件の素材を追加しました"));
+        match (added, failures.len()) {
+            (0, 0) => {}
+            (added, 0) => {
+                self.set_status(format!("{added} 件の素材を追加しました"));
+            }
+            (0, _) => {
+                self.set_status(format!(
+                    "素材を追加できませんでした: {}",
+                    failures.join(" / ")
+                ));
+            }
+            (added, failed) => {
+                self.set_status(format!(
+                    "{added} 件の素材を追加しましたが、{failed} 件は失敗しました: {}",
+                    failures.join(" / ")
+                ));
+            }
         }
+    }
+
+    /// Drag & drop import: media files become素材, `.srt` becomes a
+    /// subtitle track, a project file opens (only when there are
+    /// no unsaved changes, so an accidental drop cannot discard
+    /// work). Anything else is named in the status line.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let mut media: Vec<PathBuf> = Vec::new();
+        let mut unsupported: Vec<String> = Vec::new();
+        for path in dropped {
+            if path.is_dir() {
+                unsupported.push(format!(
+                    "{}（フォルダは未対応）",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                ));
+            } else if core_io::is_project_path(&path) {
+                if self.editor.dirty {
+                    self.set_status(
+                        "未保存の変更があるため、ドロップされたプロジェクトは開きませんでした（先に保存してください）",
+                    );
+                } else {
+                    self.open_project_path(path);
+                }
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("srt"))
+            {
+                self.import_srt_path(&path);
+            } else {
+                media.push(path);
+            }
+        }
+        if !media.is_empty() {
+            self.add_media_paths(media);
+        }
+        if !unsupported.is_empty() {
+            self.set_status(format!(
+                "取り込めませんでした: {}",
+                unsupported.join(" / ")
+            ));
+        }
+    }
+
+    /// Overlay shown while files are dragged over the window.
+    fn drop_hover_overlay(&self, ctx: &egui::Context) {
+        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        if !hovering {
+            return;
+        }
+        let rect = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("drop_hover_overlay"),
+        ));
+        painter.rect_filled(
+            rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(20, 40, 70, 160),
+        );
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "ドロップして素材を取り込む",
+            egui::FontId::proportional(28.0),
+            egui::Color32::WHITE,
+        );
     }
 
     fn media_in_use(&self, media_id: MediaId) -> bool {
@@ -4149,7 +4271,7 @@ impl App {
                 );
                 if let Some(outcome) = outcomes.into_iter().next() {
                     if let Some(report) = &outcome.report {
-                        let _ = tx.send(QueueMsg::Report(pos, report.encoder.clone()));
+                        let _ = tx.send(QueueMsg::Report(pos, report.encoder.clone(), report.retried_with_cpu));
                     }
                     if outcome.state == ves_media::JobState::Done && job.options.loudnorm {
                         let measured = ves_media::measure_loudness(&tools, &job.out_path)
@@ -4255,10 +4377,14 @@ impl App {
                         }
                     }
                 }
-                QueueMsg::Report(index, encoder) => {
+                QueueMsg::Report(index, encoder, retried) => {
                     if let Some(id) = job_ids.get(index) {
                         if let Some(job) = self.export_queue.iter_mut().find(|j| j.id == *id) {
-                            job.encoder = Some(encoder);
+                            job.encoder = Some(if retried {
+                                format!("{encoder}（GPUエンコーダ失敗のためCPUへ自動再試行）")
+                            } else {
+                                encoder
+                            });
                         }
                     }
                 }
@@ -4280,12 +4406,37 @@ impl App {
         }
         if all_done {
             self.queue_running = None;
-            let done = self
+            // Count only the jobs this run executed (the queue list
+            // keeps older jobs), and never let the summary hide a
+            // failure/cancellation behind a plain "done".
+            let batch: Vec<&QueueJobUi> = self
                 .export_queue
+                .iter()
+                .filter(|j| job_ids.contains(&j.id))
+                .collect();
+            let done = batch
                 .iter()
                 .filter(|j| j.state == ves_media::JobState::Done)
                 .count();
-            self.set_status(format!("書き出しキュー終了（完了 {done} 件）"));
+            let failed = batch
+                .iter()
+                .filter(|j| matches!(j.state, ves_media::JobState::Failed(_)))
+                .count();
+            let cancelled = batch
+                .iter()
+                .filter(|j| j.state == ves_media::JobState::Cancelled)
+                .count();
+            if failed > 0 {
+                self.set_status(format!(
+                    "書き出しキュー終了: 完了 {done} 件 / 失敗 {failed} 件 / キャンセル {cancelled} 件（失敗理由は各ジョブに表示）"
+                ));
+            } else if cancelled > 0 {
+                self.set_status(format!(
+                    "書き出しキュー終了: 完了 {done} 件 / キャンセル {cancelled} 件"
+                ));
+            } else {
+                self.set_status(format!("書き出しキュー終了（完了 {done} 件）"));
+            }
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -11382,6 +11533,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_dropped_files(ctx);
         self.poll_loaders(ctx);
         self.update_playback_clock(ctx);
         self.update_source_clock(ctx);
@@ -11413,9 +11565,11 @@ impl eframe::App for App {
                 self.last_autosave.elapsed(),
                 AUTOSAVE_INTERVAL,
             ) {
-                match core_io::save_autosave(&self.editor.project, &path) {
-                    Ok(_) => self.last_autosave = Instant::now(),
-                    Err(e) => self.set_status(e.to_string()),
+                // Update the timer on failure too: otherwise this
+                // retries (and re-reports) every frame.
+                self.last_autosave = Instant::now();
+                if let Err(e) = core_io::save_autosave(&self.editor.project, &path) {
+                    self.set_status(format!("自動保存に失敗しました: {e}"));
                 }
             }
         }
@@ -11504,6 +11658,7 @@ impl eframe::App for App {
         self.new_project_dialog(ctx);
         self.settings_dialog(ctx);
         self.subtitle_panel(ctx);
+        self.drop_hover_overlay(ctx);
     }
 }
 

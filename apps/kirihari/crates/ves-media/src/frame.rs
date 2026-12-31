@@ -172,7 +172,14 @@ pub fn export_frame_png(
                 .unwrap_or("")
         )));
     }
-    Ok(())
+    // ffmpeg can exit 0 without writing a frame (no frame at the
+    // requested time); never report that as a saved PNG.
+    match std::fs::metadata(out_path) {
+        Ok(meta) if meta.len() > 0 => Ok(()),
+        _ => Err(MediaError::FrameFailed(
+            "フレームPNGが書き出されませんでした（出力ファイルがありません）".into(),
+        )),
+    }
 }
 
 /// Encodes an in-memory RGBA [`Frame`] (e.g. from [`extract_frame`]
@@ -210,5 +217,12 @@ pub fn save_frame_png(
                 .unwrap_or("")
         )));
     }
-    Ok(())
+    // ffmpeg can exit 0 without writing a frame (no frame at the
+    // requested time); never report that as a saved PNG.
+    match std::fs::metadata(out_path) {
+        Ok(meta) if meta.len() > 0 => Ok(()),
+        _ => Err(MediaError::FrameFailed(
+            "フレームPNGが書き出されませんでした（出力ファイルがありません）".into(),
+        )),
+    }
 }

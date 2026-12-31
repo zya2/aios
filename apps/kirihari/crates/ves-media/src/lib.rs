@@ -22,7 +22,7 @@ pub mod whisper;
 
 pub use export::{
     build_export_plan, build_export_plan_with, export_mp4, list_encoders, measure_loudness,
-    parse_encoders, parse_loudnorm_json, pick_encoder, ExportInput, ExportOptions, ExportPlan,
+    parse_encoders, parse_loudnorm_json, pick_encoder, resolve_encoder, ExportInput, ExportOptions, ExportPlan,
     ExportReport, LoudnessReport, ENCODER_PREFERENCE,
 };
 pub use frame::{
@@ -53,7 +53,9 @@ pub use tracking::{
     TrackDirection, TrackRequest, DEFAULT_ANALYSIS_LONG_EDGE, LOST_SCORE_THRESHOLD,
 };
 pub use whisper::{
-    default_app_data_dir, migrate_legacy_app_data, download_file, ensure_whisper_cli, ensure_whisper_model,
+    bundled_whisper_dirs, default_app_data_dir, default_whisper_model, find_whisper_cli,
+    find_whisper_model, is_executable_file, migrate_legacy_app_data, model_file_plausible,
+    download_file, ensure_whisper_cli, ensure_whisper_model,
     export_timeline_wav16k, extract_whisper_zip, parse_whisper_json, parse_whisper_progress_line,
     transcribe, whisper_cli_args, whisper_cli_path, whisper_dir, whisper_model_path,
     whisper_status, DownloadProgress, TranscribeProgress, WhisperModel, WhisperStatus,

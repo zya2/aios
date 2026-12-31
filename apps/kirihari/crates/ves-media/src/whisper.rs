@@ -198,18 +198,136 @@ impl WhisperStatus {
     }
 }
 
+/// True for a regular file the OS will actually execute (a
+/// downloaded-but-not-chmodded or truncated copy must not count
+/// as "installed").
+pub fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Directories an OS image / installer may bundle whisper-cli and
+/// models into, in search order: `$KIRIHARI_WHISPER_DIR`, beside
+/// the executable (and its `whisper/` subfolder), the FHS share
+/// locations relative to the executable and absolute. AiOS stages
+/// `whisper/whisper-cli` + `whisper/models/ggml-base.bin` next to
+/// the kirihari binary (or under `/usr/share/kirihari/whisper/`).
+pub fn bundled_whisper_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("KIRIHARI_WHISPER_DIR") {
+        if !dir.is_empty() {
+            dirs.push(PathBuf::from(dir));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("whisper"));
+            dirs.push(parent.to_path_buf());
+            if let Some(prefix) = parent.parent() {
+                dirs.push(prefix.join("share").join("kirihari").join("whisper"));
+                dirs.push(prefix.join("lib").join("kirihari").join("whisper"));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        dirs.push(PathBuf::from("/usr/share/kirihari/whisper"));
+        dirs.push(PathBuf::from("/usr/lib/kirihari/whisper"));
+        dirs.push(PathBuf::from("/opt/kirihari/whisper"));
+    }
+    dirs.dedup();
+    dirs
+}
+
+/// Finds a usable whisper-cli without downloading: app-data copy,
+/// then bundled locations, then PATH (`whisper-cli`, or the older
+/// `whisper-cpp` name). `None` means "not installed anywhere".
+pub fn find_whisper_cli(app_data_dir: &Path) -> Option<PathBuf> {
+    let app_data_cli = whisper_cli_path(app_data_dir);
+    if is_executable_file(&app_data_cli) {
+        return Some(app_data_cli);
+    }
+    let mut dirs = bundled_whisper_dirs();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    for dir in dirs {
+        for name in ["whisper-cli", "whisper-cpp", "whisper-cli.exe"] {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// A model file only counts when its size is plausible for the
+/// model (>= 95% of the known download size); a truncated file
+/// left by an interrupted copy/download is treated as absent so
+/// it gets re-fetched instead of failing inside whisper-cli.
+pub fn model_file_plausible(path: &Path, model: WhisperModel) -> Option<u64> {
+    let size = std::fs::metadata(path).ok()?.len();
+    (size >= model.approx_size_bytes() / 20 * 19).then_some(size)
+}
+
+/// Finds a usable model without downloading: app-data copy, then
+/// bundled locations (`<dir>/models/<file>` or `<dir>/<file>`).
+pub fn find_whisper_model(app_data_dir: &Path, model: WhisperModel) -> Option<PathBuf> {
+    let app_data_model = whisper_model_path(app_data_dir, model);
+    if model_file_plausible(&app_data_model, model).is_some() {
+        return Some(app_data_model);
+    }
+    for dir in bundled_whisper_dirs() {
+        for candidate in [
+            dir.join("models").join(model.file_name()),
+            dir.join(model.file_name()),
+        ] {
+            if model_file_plausible(&candidate, model).is_some() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Default model for a fresh UI: prefer an already-present model
+/// (so a bundled base model is used instead of downloading the
+/// 488 MB small model on first use); small when nothing is
+/// present yet (the download then fetches the accurate one).
+pub fn default_whisper_model(app_data_dir: &Path) -> WhisperModel {
+    if find_whisper_model(app_data_dir, WhisperModel::Small).is_some() {
+        WhisperModel::Small
+    } else if find_whisper_model(app_data_dir, WhisperModel::Base).is_some() {
+        WhisperModel::Base
+    } else {
+        WhisperModel::Small
+    }
+}
+
 pub fn whisper_status(app_data_dir: &Path) -> WhisperStatus {
-    let cli = whisper_cli_path(app_data_dir);
     let models = [WhisperModel::Base, WhisperModel::Small]
         .into_iter()
         .filter_map(|model| {
-            let path = whisper_model_path(app_data_dir, model);
+            let path = find_whisper_model(app_data_dir, model)?;
             let size = std::fs::metadata(&path).ok()?.len();
-            (size > 0).then_some((model, path, size))
+            Some((model, path, size))
         })
         .collect();
     WhisperStatus {
-        cli_path: cli.is_file().then_some(cli),
+        cli_path: find_whisper_cli(app_data_dir),
         models,
     }
 }
@@ -306,6 +424,16 @@ pub fn download_file(
         }
         file.flush().map_err(|e| MediaError::Io(e.to_string()))?;
         drop(file);
+        // A cleanly-closed but short body must not be renamed into
+        // place as if complete (it would later fail as a corrupt
+        // model/binary with a confusing error).
+        if let Some(total) = total_bytes {
+            if downloaded != total {
+                return Err(MediaError::DownloadFailed(format!(
+                    "ダウンロードが途中で終わりました（{downloaded}/{total} バイト）: {url}"
+                )));
+            }
+        }
         std::fs::rename(&part_path, dest).map_err(|e| MediaError::Io(e.to_string()))?;
         Ok(())
     })();
@@ -378,8 +506,7 @@ pub fn ensure_whisper_cli(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<PathBuf, MediaError> {
-    let cli = whisper_cli_path(app_data_dir);
-    if cli.is_file() {
+    if let Some(cli) = find_whisper_cli(app_data_dir) {
         return Ok(cli);
     }
     ensure_whisper_cli_platform(app_data_dir, cancel, progress)
@@ -406,29 +533,11 @@ fn ensure_whisper_cli_platform(
     _cancel: &AtomicBool,
     _progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<PathBuf, MediaError> {
-    // Beside the executable first (the OS image may bundle
-    // whisper-cli next to kirihari), then PATH; both the current
-    // `whisper-cli` name and the older `whisper-cpp` name count.
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            dirs.push(parent.to_path_buf());
-            dirs.push(parent.join("whisper"));
-        }
-    }
-    if let Some(path_var) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path_var));
-    }
-    for dir in dirs {
-        for name in ["whisper-cli", "whisper-cpp"] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
+    // find_whisper_cli already searched the app-data folder, the
+    // bundled locations beside the executable / under
+    // /usr/share/kirihari/whisper, and PATH.
     Err(MediaError::DownloadFailed(
-        "whisper-cliが見つかりません。whisper.cppをインストールしてPATHを通すか、whisper-cliをアプリデータフォルダのwhisper/に置いてください（自動字幕以外の機能はそのまま使えます）"
+        "whisper-cliが見つかりません。whisper.cppをインストールしてPATHを通すか、whisper-cliを実行ファイルの隣のwhisper/フォルダ（またはアプリデータフォルダのwhisper/）に置いてください（自動字幕以外の機能はそのまま使えます）"
             .into(),
     ))
 }
@@ -441,13 +550,18 @@ pub fn ensure_whisper_model(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<PathBuf, MediaError> {
-    let path = whisper_model_path(app_data_dir, model);
-    if let Ok(meta) = std::fs::metadata(&path) {
-        if meta.len() > 0 {
-            return Ok(path);
-        }
+    if let Some(path) = find_whisper_model(app_data_dir, model) {
+        return Ok(path);
     }
+    let path = whisper_model_path(app_data_dir, model);
     download_file(&model.url(), &path, cancel, progress)?;
+    if model_file_plausible(&path, model).is_none() {
+        let _ = std::fs::remove_file(&path);
+        return Err(MediaError::DownloadFailed(format!(
+            "ダウンロードしたモデル（{}）のサイズが不正なため削除しました。もう一度お試しください",
+            model.file_name()
+        )));
+    }
     Ok(path)
 }
 
@@ -761,9 +875,31 @@ mod tests {
         assert!(
             whisper_model_path(dir, WhisperModel::Base).ends_with("whisper/models/ggml-base.bin")
         );
+        // Status must not claim a model that is nowhere on disk
+        // (cli_path may legitimately resolve via PATH/bundled
+        // locations on a developer machine, so it is not asserted).
         let status = whisper_status(Path::new("/nonexistent-ves-test"));
-        assert!(status.cli_path.is_none());
-        assert!(!status.is_ready(WhisperModel::Small));
+        assert!(status
+            .models
+            .iter()
+            .all(|(_, path, _)| path.is_file()));
+    }
+
+    #[test]
+    fn truncated_model_is_not_plausible() {
+        let dir = std::env::temp_dir().join(format!(
+            "kirihari-model-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tiny = dir.join("ggml-base.bin");
+        std::fs::write(&tiny, b"x").unwrap();
+        assert!(model_file_plausible(&tiny, WhisperModel::Base).is_none());
+        assert!(model_file_plausible(&dir.join("missing.bin"), WhisperModel::Base).is_none());
+        // A non-executable file does not count as whisper-cli.
+        assert!(!is_executable_file(&tiny));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

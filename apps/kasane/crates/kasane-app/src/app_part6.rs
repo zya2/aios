@@ -1162,10 +1162,23 @@ impl App {
         }
         if all_done {
             self.queue_running = None;
-            let done = self.export_queue.iter().filter(|j| j.state == JobState::Done).count();
-            let failed = self.export_queue.iter()
+            // Count only the jobs this run executed (the queue list
+            // keeps older jobs), and never call a run with failures
+            // plain "完了".
+            let batch: Vec<&QueueJobUi> = self.export_queue.iter()
+                .filter(|j| job_ids.contains(&j.id)).collect();
+            let done = batch.iter().filter(|j| j.state == JobState::Done).count();
+            let failed = batch.iter()
                 .filter(|j| matches!(j.state, JobState::Failed(_))).count();
-            self.status = format!("書き出しキュー完了（完了 {done} 件 / 失敗 {failed} 件）");
+            let cancelled = batch.iter()
+                .filter(|j| j.state == JobState::Cancelled).count();
+            self.status = if failed > 0 {
+                format!("書き出しキュー終了: 完了 {done} 件 / 失敗 {failed} 件 / キャンセル {cancelled} 件（失敗理由は各ジョブに表示）")
+            } else if cancelled > 0 {
+                format!("書き出しキュー終了: 完了 {done} 件 / キャンセル {cancelled} 件")
+            } else {
+                format!("書き出しキュー終了（完了 {done} 件）")
+            };
         } else {
             ctx.request_repaint();
         }

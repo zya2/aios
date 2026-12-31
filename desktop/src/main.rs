@@ -23,12 +23,106 @@ struct Shell {
     im_state: i32,
     clock: String,
     wallpaper: usize,
+    /// Desktop right-click menu position, when open.
+    menu_pos: Option<egui::Pos2>,
+    menu_rect: egui::Rect,
 }
 
 impl Shell {
     fn set_status(&mut self, s: String) {
         self.status = s;
         self.status_at = Instant::now();
+    }
+
+    /// One place for every launch action (icons, Toolchest,
+    /// right-click menu) so success/failure wording is identical
+    /// everywhere and a failed spawn is never reported as
+    /// "starting…".
+    fn do_action(&mut self, action: &str, ctx: &egui::Context) {
+        match action {
+            "kirihari" => {
+                let o = launch_single("kirihari", &[], "kirihari", "kirihari", None);
+                self.set_status(o.status_for("Kirihari"));
+            }
+            "kasane" => {
+                let o = launch_single("kasane", &[], "kasane", "kasane", None);
+                self.set_status(o.status_for("Kasane"));
+            }
+            "browser" => {
+                // Raise by WM_CLASS ("firefox"), never by title:
+                // the title is the page title and changes.
+                let o = launch_single("firefox-esr", &[], "browser", "firefox", None);
+                self.set_status(o.status_for("ブラウザ"));
+            }
+            "fm" => {
+                if let Err(e) = launch_self_result("fm", &[]) {
+                    self.set_status(format!("ファイルマネージャを起動できません: {e}"));
+                }
+            }
+            "trash" => {
+                if let Err(e) = launch_self_result("fm", &["--trash"]) {
+                    self.set_status(format!("ゴミ箱を開けません: {e}"));
+                }
+            }
+            "terminal" => {
+                if let Err(e) = launch_result("alacritty", &[]) {
+                    self.set_status(format!("端末を起動できません: {e}"));
+                }
+            }
+            "editor" => {
+                if let Err(e) = launch_self_result("editor", &[]) {
+                    self.set_status(format!("テキストエディタを起動できません: {e}"));
+                }
+            }
+            "monitor" => {
+                let o = launch_self_single("monitor", "システム / GPU モニタ");
+                self.set_status(o.status_for("モニタ"));
+            }
+            "settings" => {
+                let o = launch_self_single("settings", "設定");
+                self.set_status(o.status_for("設定"));
+            }
+            "installer" => {
+                let o = launch_self_single("installer", "内蔵ディスクへインストール");
+                self.set_status(o.status_for("インストーラー"));
+            }
+            "gpudemo" => {
+                let o = launch_self_single("gpudemo", "GPUデモ");
+                self.set_status(o.status_for("GPUデモ"));
+            }
+            "desks" => self.show_desks_overview = true,
+            "shot" => match wm::screenshot() {
+                Ok(p) => self.set_status(format!("保存: {p}")),
+                Err(e) => self.set_status(format!("スクリーンショット失敗: {e}")),
+            },
+            "wallpaper-cycle" => {
+                let next = (wallpaper_style() + 1) % 3;
+                match setting_set("wallpaper", &next.to_string()) {
+                    Ok(_) => {
+                        self.wallpaper = next;
+                        self.set_status("壁紙を変更しました".into());
+                    }
+                    Err(e) => self.set_status(format!("壁紙を変更できません: {e}")),
+                }
+            }
+            "logout" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "suspend" => {
+                if let Err(e) = launch_result("sudo", &["systemctl", "suspend"]) {
+                    self.set_status(format!("スリープできません: {e}"));
+                }
+            }
+            "reboot" => {
+                if let Err(e) = launch_result("sudo", &["systemctl", "reboot"]) {
+                    self.set_status(format!("再起動できません: {e}"));
+                }
+            }
+            "poweroff" => {
+                if let Err(e) = launch_result("sudo", &["systemctl", "poweroff"]) {
+                    self.set_status(format!("電源を切れません: {e}"));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -88,6 +182,49 @@ impl eframe::App for Shell {
                 let rect = ui.max_rect();
                 let painter = ui.painter().clone();
                 paint_backdrop_style(&painter, rect, self.wallpaper, Some(&scheme));
+                // Desktop background right-click menu. Clicks on
+                // the Toolchest / icons / Desks bar keep their
+                // normal meaning and do not open this menu.
+                if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Secondary))
+                    && !self.show_desks_overview
+                {
+                    if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                        let toolchest = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
+                            egui::vec2(196.0, 440.0),
+                        );
+                        let icons = egui::Rect::from_min_size(
+                            egui::pos2(rect.right() - 116.0, rect.top() + 18.0),
+                            egui::vec2(104.0, rect.height() - 120.0),
+                        );
+                        let desks = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 14.0, rect.bottom() - 58.0),
+                            egui::vec2(420.0, 44.0),
+                        );
+                        if !toolchest.contains(pos)
+                            && !icons.contains(pos)
+                            && !desks.contains(pos)
+                        {
+                            self.menu_pos = Some(egui::pos2(
+                                pos.x.min(rect.right() - 256.0).max(rect.left()),
+                                pos.y.min(rect.bottom() - 340.0).max(rect.top()),
+                            ));
+                        }
+                    }
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.menu_pos = None;
+                }
+                if std::env::var_os("AIOS_DEBUG_MENU").is_some()
+                    && ctx.input(|i| {
+                        i.pointer.button_released(egui::PointerButton::Primary)
+                    })
+                {
+                    eprintln!(
+                        "shell primary release at {:?}",
+                        ctx.input(|i| i.pointer.hover_pos())
+                    );
+                }
                 // faint logo watermark, lower-left of centre
                 draw_logo(
                     &painter,
@@ -120,16 +257,7 @@ impl eframe::App for Shell {
                         label.to_string()
                     };
                     if icon_button(&mut icon_ui, glyph, &shown, &scheme).clicked() {
-                        match action {
-                            "kirihari" => { if launch_single("kirihari", &[], "kirihari", "Kirihari") { self.set_status("Kirihariは起動中です".into()); } else { self.set_status("Kirihariを起動しています…少しお待ちください".into()); } }
-                            "kasane" => { if launch_single("kasane", &[], "kasane", "Kasane") { self.set_status("Kasaneは起動中です".into()); } else { self.set_status("Kasaneを起動しています…少しお待ちください".into()); } }
-                            "fm" => launch_self("fm", &[]),
-                            "browser" => { if launch_single("firefox-esr", &[], "browser", "Firefox") { self.set_status("ブラウザは起動中です（前面に出します）".into()); } else { self.set_status("ブラウザを起動しています…少しお待ちください".into()); } }
-                            "terminal" => { launch("alacritty", &[]); },
-                            "monitor" => { launch_self_single("monitor", "モニタ"); }
-                            "trash" => launch_self("fm", &["--trash"]),
-                            _ => {}
-                        }
+                        self.do_action(action, ctx);
                     }
                 }
 
@@ -216,42 +344,7 @@ impl eframe::App for Shell {
                                         )
                                         .clicked()
                                     {
-                                        match *action {
-                                            "fm" => launch_self("fm", &[]),
-                                            "desks" => self.show_desks_overview = true,
-                                            "shot" => match wm::screenshot() {
-                                                Ok(p) => {
-                                                    self.set_status(format!("保存: {p}"))
-                                                }
-                                                Err(e) => {
-                                                    self.set_status(format!("失敗: {e}"))
-                                                }
-                                            },
-                                            "settings" => { launch_self_single("settings", "設定"); }
-                                            "installer" => { launch_self_single("installer", "インストール"); }
-                                            "kirihari" => { if launch_single("kirihari", &[], "kirihari", "Kirihari") { self.set_status("Kirihariは起動中です".into()); } else { self.set_status("Kirihariを起動しています…少しお待ちください".into()); } }
-                                            "kasane" => { if launch_single("kasane", &[], "kasane", "Kasane") { self.set_status("Kasaneは起動中です".into()); } else { self.set_status("Kasaneを起動しています…少しお待ちください".into()); } }
-                                            "browser" => { if launch_single("firefox-esr", &[], "browser", "Firefox") { self.set_status("ブラウザは起動中です（前面に出します）".into()); } else { self.set_status("ブラウザを起動しています…少しお待ちください".into()); } }
-                                            "terminal" => { launch("alacritty", &[]); },
-                                            "editor" => launch_self("editor", &[]),
-                                            "monitor" => { launch_self_single("monitor", "モニタ"); }
-                                            "gpudemo" => { launch_self_single("gpudemo", "GPUデモ"); }
-                                            "logout" => {
-                                                ctx.send_viewport_cmd(
-                                                    egui::ViewportCommand::Close,
-                                                );
-                                            }
-                                            "suspend" => {
-                                                launch("sudo", &["systemctl", "suspend"]);
-                                            }
-                                            "reboot" => {
-                                                launch("sudo", &["systemctl", "reboot"]);
-                                            }
-                                            "poweroff" => {
-                                                launch("sudo", &["systemctl", "poweroff"]);
-                                            }
-                                            _ => {}
-                                        }
+                                        self.do_action(action, ctx);
                                         self.menu = None;
                                     }
                                 }
@@ -306,10 +399,16 @@ impl eframe::App for Shell {
                     .clicked()
                 {
                     if self.im_state == 0 {
-                        launch("fcitx5", &["-d"]);
-                        self.set_status("日本語入力 (fcitx5) を起動しました".into());
-                    } else {
-                        launch("fcitx5-remote", &["-t"]);
+                        match launch_result("fcitx5", &["-d"]) {
+                            Ok(_) => self.set_status(
+                                "日本語入力 (fcitx5) の起動を試みました（「あ/A」表示で確認）".into(),
+                            ),
+                            Err(e) => self.set_status(format!(
+                                "日本語入力 (fcitx5) を起動できません: {e}"
+                            )),
+                        }
+                    } else if let Err(e) = launch_result("fcitx5-remote", &["-t"]) {
+                        self.set_status(format!("日本語入力を切り替えられません: {e}"));
                     }
                     self.last_poll = Instant::now() - Duration::from_secs(1);
                 }
@@ -362,6 +461,72 @@ impl eframe::App for Shell {
                         });
                     self.show_desks_overview = open;
                 }
+
+                // ---- desktop right-click menu popup
+                if let Some(pos) = self.menu_pos {
+                    let mut action: Option<&'static str> = None;
+                    let area = egui::Area::new(egui::Id::new("desktop-context-menu"))
+                        .fixed_pos(pos)
+                        .order(egui::Order::Foreground)
+                        .show(ctx, |ui| {
+                            egui::Frame::none()
+                                .fill(scheme.panel)
+                                .stroke(egui::Stroke::new(1.5, scheme.bevel_dark))
+                                .inner_margin(egui::Margin::same(4.0))
+                                .show(ui, |ui| {
+                                    ui.set_width(240.0);
+                                    for (label, id) in [
+                                        ("ファイルマネージャを開く", "fm"),
+                                        ("ブラウザを開く", "browser"),
+                                        ("端末を開く", "terminal"),
+                                        ("テキストエディタを開く", "editor"),
+                                        ("ゴミ箱を開く", "trash"),
+                                    ] {
+                                        if ui
+                                            .add(egui::Button::new(label).min_size(
+                                                egui::vec2(240.0, 26.0),
+                                            ))
+                                            .clicked()
+                                        {
+                                            action = Some(id);
+                                        }
+                                    }
+                                    ui.separator();
+                                    for (label, id) in [
+                                        ("壁紙を切り替え", "wallpaper-cycle"),
+                                        ("設定（壁紙・外観）", "settings"),
+                                        ("システム/GPUモニタ", "monitor"),
+                                        ("Desks 一覧", "desks"),
+                                        ("スクリーンショット", "shot"),
+                                    ] {
+                                        if ui
+                                            .add(egui::Button::new(label).min_size(
+                                                egui::vec2(240.0, 26.0),
+                                            ))
+                                            .clicked()
+                                        {
+                                            action = Some(id);
+                                        }
+                                    }
+                                });
+                        });
+                    self.menu_rect = area.response.rect;
+                    if action.is_none()
+                        && ctx.input(|i| {
+                            i.pointer.button_released(egui::PointerButton::Primary)
+                        })
+                    {
+                        if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
+                            if !self.menu_rect.contains(p) {
+                                self.menu_pos = None;
+                            }
+                        }
+                    }
+                    if let Some(id) = action {
+                        self.menu_pos = None;
+                        self.do_action(id, ctx);
+                    }
+                }
             });
     }
 }
@@ -389,6 +554,8 @@ fn run_shell() -> eframe::Result {
                 im_state: 0,
                 clock: now_local_string(),
                 wallpaper: wallpaper_style(),
+                menu_pos: None,
+                menu_rect: egui::Rect::NOTHING,
                 last_poll: Instant::now() - Duration::from_secs(1),
             }))
         }),
@@ -399,7 +566,13 @@ fn run_shell() -> eframe::Result {
 /// Session launcher: WM -> login -> shell -> (logout loops to login).
 /// Runs as the desktop user under Xorg started by the system service.
 fn run_session() {
-    let exe = std::env::current_exe().expect("exe path");
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("aios session: cannot find own executable: {e}");
+            return;
+        }
+    };
     // Japanese input (fcitx5 + mozc) for every app in the session.
     for (k, v) in [
         ("GTK_IM_MODULE", "fcitx"),
@@ -414,12 +587,19 @@ fn run_session() {
         ("fcitx5", vec!["-d"]),
         ("/usr/libexec/xdg-desktop-portal", vec![]),
     ] {
-        let _ = std::process::Command::new(cmd).args(&args).spawn();
+        if let Err(e) = std::process::Command::new(cmd).args(&args).spawn() {
+            // Not fatal, but never silent: the monitor's
+            // diagnostics show the resulting state.
+            eprintln!("aios session: cannot start {cmd}: {e}");
+        }
     }
-    let mut wm_child = std::process::Command::new(&exe)
-        .arg("wm")
-        .spawn()
-        .expect("start wm");
+    let mut wm_child = match std::process::Command::new(&exe).arg("wm").spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("aios session: cannot start window manager: {e}");
+            return;
+        }
+    };
     loop {
         // Login must never go through the IME: with fcitx5/mozc active,
         // romaji password input is swallowed into preedit. Force the
@@ -437,10 +617,14 @@ fn run_session() {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
-        let mut shell = std::process::Command::new(&exe)
-            .arg("shell")
-            .spawn()
-            .expect("start shell");
+        let mut shell = match std::process::Command::new(&exe).arg("shell").spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("aios session: cannot start shell: {e}");
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        };
         let _ = shell.wait();
         // Logout: close session apps so the login screen is not
         // hidden under (or typing into) the previous session.

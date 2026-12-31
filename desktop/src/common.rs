@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const VERSION: &str = "0.3.4";
+pub const VERSION: &str = "0.3.5";
 pub const OS_NAME: &str = "藍OS";
 pub const OS_NAME_EN: &str = "AiOS";
 
@@ -64,9 +64,15 @@ pub const SCHEMES: &[Scheme] = &[
     },
 ];
 
+pub fn home() -> PathBuf {
+    match std::env::var("HOME") {
+        Ok(h) if !h.trim().is_empty() => PathBuf::from(h),
+        _ => PathBuf::from("/home/creator"),
+    }
+}
+
 pub fn config_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/creator".into());
-    PathBuf::from(home).join(".config/creative")
+    home().join(".config/creative")
 }
 
 pub fn current_scheme() -> Scheme {
@@ -78,10 +84,19 @@ pub fn current_scheme() -> Scheme {
     SCHEMES[idx]
 }
 
-pub fn set_scheme(idx: usize) {
+pub fn set_scheme(idx: usize) -> Result<(), String> {
     let dir = config_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("scheme"), idx.to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("scheme");
+    let tmp = dir.join("scheme.tmp");
+    std::fs::write(&tmp, idx.to_string()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    // Read back: only claim success when the value on disk matches.
+    match std::fs::read_to_string(&path) {
+        Ok(v) if v.trim() == idx.to_string() => Ok(()),
+        Ok(v) => Err(format!("保存した値を確認できません（読み戻し: {}）", v.trim())),
+        Err(e) => Err(format!("保存後に読み戻せません: {e}")),
+    }
 }
 
 /// Simple key=value settings store (~/.config/creative/settings.conf),
@@ -102,22 +117,39 @@ pub fn setting_get(key: &str) -> Option<String> {
     parse_setting(&text, key)
 }
 
-pub fn setting_set(key: &str, value: &str) {
-    let dir = config_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("settings.conf");
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
+/// Pure transform behind setting_set: drop every existing line for
+/// `key` (including hand-edited `key = value` spellings, which the
+/// old prefix filter missed and left shadowing the new value),
+/// keep all other lines verbatim (even broken ones), append the
+/// new line.
+pub fn update_settings_text(text: &str, key: &str, value: &str) -> String {
+    let value = value.replace(['\n', '\r'], " ");
+    let mut lines: Vec<String> = text
         .lines()
-        .filter(|l| !l.starts_with(&format!("{key}=")))
+        .filter(|l| match l.split_once('=') {
+            Some((k, _)) => k.trim() != key,
+            None => true,
+        })
         .map(|l| l.to_string())
         .collect();
-    let value = value.replace(['\n', '\r'], " ");
     lines.push(format!("{key}={value}"));
-    // Atomic replace so a crash/power cut cannot corrupt settings.
+    lines.join("\n") + "\n"
+}
+
+pub fn setting_set(key: &str, value: &str) -> Result<(), String> {
+    let dir = config_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("settings.conf");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
     let tmp = dir.join("settings.conf.tmp");
-    if std::fs::write(&tmp, lines.join("\n") + "\n").is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    std::fs::write(&tmp, update_settings_text(&text, key, value))
+        .map_err(|e| e.to_string())?;
+    // Atomic replace so a crash/power cut cannot corrupt settings.
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    match setting_get(key) {
+        Some(v) if v == value.replace(['\n', '\r'], " ").trim() => Ok(()),
+        Some(v) => Err(format!("保存した値を確認できません（読み戻し: {v}）")),
+        None => Err("保存後に設定を読み戻せません".into()),
     }
 }
 
@@ -314,42 +346,86 @@ pub fn paint_backdrop_style(
     }
 }
 
-/// Returns false when the command could not be started at all,
-/// so callers can tell the user instead of silently doing
-/// nothing (the file-dialog bug class).
-pub fn launch(cmd: &str, args: &[&str]) -> bool {
+/// Start a command, reporting *why* it failed to start.
+pub fn launch_result(cmd: &str, args: &[&str]) -> Result<(), String> {
     Command::new(cmd)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .is_ok()
+        .map(|_| ())
+        .map_err(|e| format!("{cmd} を起動できません: {e}"))
 }
 
-pub fn launch_self(mode: &str, args: &[&str]) {
-    if let Ok(exe) = std::env::current_exe() {
-        let mut all = vec![mode];
-        all.extend_from_slice(args);
-        let _ = Command::new(exe)
-            .args(&all)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+pub fn launch_self(mode: &str, args: &[&str]) -> bool {
+    launch_self_result(mode, args).is_ok()
+}
+
+pub fn launch_self_result(mode: &str, args: &[&str]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut all = vec![mode];
+    all.extend_from_slice(args);
+    Command::new(exe)
+        .args(&all)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("起動できません: {e}"))
+}
+
+/// Outcome of a single-instance launch. Callers must not claim
+/// "starting…" when the spawn itself failed (v0.3.4 did: a
+/// missing binary looked exactly like a slow start).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LaunchOutcome {
+    /// An existing instance was found; `raised` says whether its
+    /// window was actually found and asked to come to front.
+    /// When false the app is probably still starting and a
+    /// background retry will raise the window once it appears.
+    Existing { raised: bool },
+    Started,
+    Failed(String),
+}
+
+impl LaunchOutcome {
+    pub fn status_for(&self, name: &str) -> String {
+        match self {
+            LaunchOutcome::Existing { raised: true } => {
+                format!("{name}は起動中です（前面に出しました）")
+            }
+            LaunchOutcome::Existing { raised: false } => {
+                format!("{name}は起動中です（ウィンドウが出たら前面に出します）")
+            }
+            LaunchOutcome::Started => {
+                format!("{name}を起動しています…少しお待ちください")
+            }
+            LaunchOutcome::Failed(e) => format!("{name}を起動できませんでした: {e}"),
+        }
     }
 }
 
 /// Single-instance launch: if a previous launch of `key` is still
-/// running, raise its window (best effort) instead of spawning a
-/// second process. Returns true when an existing instance was
-/// found. This prevents e.g. Firefox's "already running, but is
-/// not responding" profile-lock dialog when the icon is clicked
-/// repeatedly while the first window is still starting on a slow
-/// (CPU-rendered) desktop, and keeps heavy apps (Kirihari/Kasane)
-/// from piling up. A stale pidfile (process gone, or pid reused
-/// by something else) is ignored and the app launches normally.
-pub fn launch_single(cmd: &str, args: &[&str], key: &str, title_hint: &str) -> bool {
+/// running, raise its window instead of spawning a second
+/// process. Raising matches the window by WM_CLASS substring
+/// (`class_hint`, case-insensitive) or _NET_WM_PID — never by
+/// title, which changes with the open page/file (Firefox was
+/// the visible failure). This prevents Firefox's "already
+/// running, but is not responding" profile-lock dialog when the
+/// icon is clicked repeatedly while the first window is still
+/// starting on a slow desktop, and keeps heavy apps
+/// (Kirihari/Kasane) from piling up. A stale pidfile (process
+/// gone, or pid reused by something else) is ignored and the
+/// app launches normally.
+pub fn launch_single(
+    cmd: &str,
+    args: &[&str],
+    key: &str,
+    class_hint: &str,
+    exact_title: Option<&str>,
+) -> LaunchOutcome {
     let pidfile = std::env::temp_dir().join(format!("aios-{key}.pid"));
     if let Ok(text) = std::fs::read_to_string(&pidfile) {
         if let Ok(pid) = text.trim().parse::<u32>() {
@@ -359,41 +435,71 @@ pub fn launch_single(cmd: &str, args: &[&str], key: &str, title_hint: &str) -> b
             let base = cmd.rsplit('/').next().unwrap_or(cmd);
             let arg_ok = args.first().map(|a| cmdline.contains(a)).unwrap_or(true);
             if cmdline.contains(base) && arg_ok {
-                // Raise the existing window if it exists yet; if
-                // the app is still starting there is no window
-                // and this simply does nothing.
-                let _ = Command::new("xdotool")
-                    .args(["search", "--name", title_hint, "windowactivate"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-                return true;
+                let raised =
+                    crate::wm::activate_match(class_hint, Some(pid), exact_title);
+                if !raised {
+                    // Still starting (no window yet): keep trying
+                    // for a while so the window comes to front
+                    // when it finally appears.
+                    let class_hint = class_hint.to_string();
+                    let exact_title = exact_title.map(|t| t.to_string());
+                    std::thread::spawn(move || {
+                        for _ in 0..40 {
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                            if crate::wm::activate_match(
+                                &class_hint,
+                                Some(pid),
+                                exact_title.as_deref(),
+                            ) {
+                                break;
+                            }
+                        }
+                    });
+                }
+                return LaunchOutcome::Existing { raised };
             }
         }
     }
-    if let Ok(child) = Command::new(cmd)
+    // The pidfile may be stale even though the app is running:
+    // firefox-esr forks and the recorded pid exits while the
+    // browser stays up. If a window with the class exists,
+    // raise it instead of spawning a second process (which is
+    // what produced the profile-lock dialog).
+    if crate::wm::activate_match(class_hint, None, exact_title) {
+        return LaunchOutcome::Existing { raised: true };
+    }
+    match Command::new(cmd)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
     {
-        let _ = std::fs::write(&pidfile, child.id().to_string());
+        Ok(child) => {
+            let _ = std::fs::write(&pidfile, child.id().to_string());
+            LaunchOutcome::Started
+        }
+        Err(e) => LaunchOutcome::Failed(e.to_string()),
     }
-    false
 }
 
-pub fn launch_self_single(mode: &str, title_hint: &str) -> bool {
-    if let Ok(exe) = std::env::current_exe() {
-        let exe_s = exe.to_string_lossy().to_string();
-        return launch_single(&exe_s, &[mode], &format!("self-{mode}"), title_hint);
+/// Single-instance for AiOS's own apps. Their WM_CLASS is the
+/// binary name for every window, so matching is by pid, with
+/// the app's fixed window title as fallback.
+pub fn launch_self_single(mode: &str, exact_title: &str) -> LaunchOutcome {
+    match std::env::current_exe() {
+        Ok(exe) => {
+            let exe_s = exe.to_string_lossy().to_string();
+            launch_single(
+                &exe_s,
+                &[mode],
+                &format!("self-{mode}"),
+                "",
+                Some(exact_title),
+            )
+        }
+        Err(e) => LaunchOutcome::Failed(e.to_string()),
     }
-    false
-}
-
-pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/home/creator".into()))
 }
 
 pub fn trash_dir() -> PathBuf {
@@ -406,7 +512,126 @@ pub fn trash_count() -> usize {
         .unwrap_or(0)
 }
 
-/// Move a path into the trash (freedesktop layout). Returns Err(message).
+/// First free `name`, `name (1)`, `name (2)`… inside `dir`
+/// (extension preserved). Used where refusing would lose work:
+/// trash, restore, drag-and-drop import.
+pub fn unique_dest(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(name);
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.to_string());
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    // Dotfiles (".bashrc") have no stem/extension split in Path;
+    // file_stem gives ".bashrc" and extension None, which is fine.
+    let mut n = 1;
+    loop {
+        let cand = dir.join(format!("{stem} ({n}){ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+/// Copy a file/dir/symlink tree. Symlinks are copied as symlinks
+/// (following them recursed forever on a link cycle and copied
+/// data the user never pointed at). On error the caller decides
+/// what to do with the partial destination; see copy_into().
+pub fn copy_recursive_pub(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(src).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, dst).map_err(|e| e.to_string())?;
+        #[cfg(not(unix))]
+        std::fs::copy(src, dst).map(|_| ()).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    if meta.is_dir() {
+        std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+        for e in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+            let e = e.map_err(|e| e.to_string())?;
+            copy_recursive_pub(&e.path(), &dst.join(e.file_name()))?;
+        }
+        // Preserve directory permissions (best effort: contents
+        // are already copied, failing the whole copy for the
+        // mode bits would misreport a usable result).
+        let _ = std::fs::set_permissions(dst, meta.permissions());
+        Ok(())
+    } else {
+        std::fs::copy(src, dst).map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+fn remove_path(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Copy `src` to the exact path `dest` (which must not exist).
+/// Copies into a temporary sibling first and renames into place,
+/// so a failed copy never leaves a half-copied tree that looks
+/// like a successful one.
+pub fn copy_to(src: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists() {
+        return Err("同じ名前が既にあります（上書きしません）".into());
+    }
+    let parent = dest.parent().ok_or("コピー先のフォルダがありません")?;
+    let tmp = unique_dest(parent, ".aios-copy-partial");
+    let result = copy_recursive_pub(src, &tmp).and_then(|_| {
+        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
+    });
+    if let Err(e) = result {
+        let _ = remove_path(&tmp);
+        return Err(e);
+    }
+    if !dest.exists() {
+        return Err("コピー後にコピー先を確認できません".into());
+    }
+    Ok(())
+}
+
+/// Move `src` to the exact path `dest` (which must not exist).
+/// Same-filesystem rename first; cross-device falls back to
+/// copy-then-delete and reports honestly if the delete half
+/// fails (both copies then exist — that is a partial success,
+/// not a success).
+pub fn move_to(src: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists() {
+        return Err("同じ名前が既にあります（上書きしません）".into());
+    }
+    if std::fs::rename(src, dest).is_ok() {
+        return if dest.exists() && !src.exists() {
+            Ok(())
+        } else {
+            Err("移動後の状態を確認できません".into())
+        };
+    }
+    copy_to(src, dest)?;
+    match remove_path(src) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!(
+            "コピーはできましたが元の削除に失敗しました（両方にあります）: {e}"
+        )),
+    }
+}
+
+/// Move a path into the trash (freedesktop layout). The
+/// .trashinfo is removed again if the move fails, so the trash
+/// never lists an item that is not there.
 pub fn move_to_trash(path: &Path) -> Result<(), String> {
     let files = trash_dir().join("files");
     let info = trash_dir().join("info");
@@ -417,15 +642,15 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
         .ok_or("名前がありません")?
         .to_string_lossy()
         .to_string();
-    let mut dest = files.join(&name);
-    let mut n = 1;
-    while dest.exists() {
-        dest = files.join(format!("{name}.{n}"));
-        n += 1;
-    }
-    let dest_name = dest.file_name().unwrap().to_string_lossy().to_string();
+    let dest = unique_dest(&files, &name);
+    let dest_name = dest
+        .file_name()
+        .ok_or("ゴミ箱内の名前を決められません")?
+        .to_string_lossy()
+        .to_string();
+    let info_path = info.join(format!("{dest_name}.trashinfo"));
     std::fs::write(
-        info.join(format!("{dest_name}.trashinfo")),
+        &info_path,
         format!(
             "[Trash Info]\nPath={}\nDeletionDate={}\n",
             path.display(),
@@ -433,29 +658,17 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
         ),
     )
     .map_err(|e| e.to_string())?;
-    std::fs::rename(path, &dest).or_else(|_| {
-        // cross-device: copy then remove
-        copy_recursive_pub(path, &dest).and_then(|_| {
-            if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
+    match move_to(path, &dest) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // If the copy half landed in the trash, keep the
+            // info file (the item really is in the trash now);
+            // otherwise clean it up.
+            if !dest.exists() {
+                let _ = std::fs::remove_file(&info_path);
             }
-            .map_err(|e| e.to_string())
-        })
-    })
-}
-
-pub fn copy_recursive_pub(src: &Path, dst: &Path) -> Result<(), String> {
-    if src.is_dir() {
-        std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-        for e in std::fs::read_dir(src).map_err(|e| e.to_string())? {
-            let e = e.map_err(|e| e.to_string())?;
-            copy_recursive_pub(&e.path(), &dst.join(e.file_name()))?;
+            Err(e)
         }
-        Ok(())
-    } else {
-        std::fs::copy(src, dst).map(|_| ()).map_err(|e| e.to_string())
     }
 }
 
@@ -507,19 +720,89 @@ pub fn now_jst_string() -> String {
     format!("{y}/{mo:02}/{d:02} {h:02}:{mi:02}")
 }
 
-/// Open a file with the associated application.
-pub fn open_path(path: &Path) {
+/// Open a file with the associated application. Returns Err
+/// when the handler could not even be started, so the file
+/// manager can say so instead of appearing to ignore the click.
+pub fn open_path(path: &Path) -> Result<(), String> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let p = path.to_string_lossy().to_string();
     match ext.as_str() {
-        "kirihari" | "vesproj" => { launch("kirihari", &[&p]); },
-        "kasane" => { launch("kasane", &[&p]); },
+        "kirihari" | "vesproj" => launch_result("kirihari", &[&p]),
+        "kasane" => launch_result("kasane", &[&p]),
         "txt" | "md" | "rs" | "toml" | "json" | "log" | "sh" | "py" | "c" | "cpp" | "h" => {
-            launch_self("editor", &[&p])
+            launch_self_result("editor", &[&p])
         }
-        _ => { launch("xdg-open", &[&p]); },
+        _ => launch_result("xdg-open", &[&p]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_update_dedups_spaced_key() {
+        let text = "wallpaper=2\nkb_layout = us \nbroken line\nwallpaper = 1\n";
+        let out = update_settings_text(text, "wallpaper", "0");
+        assert_eq!(parse_setting(&out, "wallpaper").as_deref(), Some("0"));
+        assert_eq!(out.matches("wallpaper").count(), 1);
+        // other lines, including broken ones, survive verbatim
+        assert!(out.contains("kb_layout = us"));
+        assert!(out.contains("broken line"));
+        let out2 = update_settings_text(&out, "kb_layout", "jp");
+        assert_eq!(parse_setting(&out2, "kb_layout").as_deref(), Some("jp"));
+        assert_eq!(out2.matches("kb_layout").count(), 1);
+    }
+
+    #[test]
+    fn unique_dest_names() {
+        let dir = std::env::temp_dir().join(format!("aios-uniq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unique_dest(&dir, "a.txt"), dir.join("a.txt"));
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        assert_eq!(unique_dest(&dir, "a.txt"), dir.join("a (1).txt"));
+        std::fs::write(dir.join("a (1).txt"), "x").unwrap();
+        assert_eq!(unique_dest(&dir, "a.txt"), dir.join("a (2).txt"));
+        std::fs::write(dir.join("noext"), "x").unwrap();
+        assert_eq!(unique_dest(&dir, "noext"), dir.join("noext (1)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_move_and_symlink_cycle() {
+        let base = std::env::temp_dir().join(format!("aios-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/f.txt"), "hello").unwrap();
+        // symlink cycle: must be copied as a link, not followed
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("..", src.join("sub/loop")).unwrap();
+        let dest = base.join("dest");
+        copy_to(&src, &dest).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("sub/f.txt")).unwrap(),
+            "hello"
+        );
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(dest.join("sub/loop"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        // copy onto existing dest is refused, dest untouched
+        assert!(copy_to(&src, &dest).is_err());
+        // move: source gone, dest present
+        let moved = base.join("moved");
+        move_to(&dest, &moved).unwrap();
+        assert!(!dest.exists() && moved.join("sub/f.txt").exists());
+        // failed copy leaves no partial dest behind
+        let bad = base.join("bad-dest");
+        assert!(copy_to(&base.join("does-not-exist"), &bad).is_err());
+        assert!(!bad.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -102,13 +102,18 @@ impl CubeCallback {
         unsafe {
             let Ok(program) = gl.create_program() else { return };
             let compile = |kind: u32, src: &str| {
-                let sh = gl.create_shader(kind).unwrap_or_else(|_| gl.create_shader(kind).expect("shader"));
+                let sh = gl.create_shader(kind).ok()?;
                 gl.shader_source(sh, src);
                 gl.compile_shader(sh);
-                sh
+                Some(sh)
             };
-            let vs = compile(eframe::glow::VERTEX_SHADER, VERT);
-            let fs = compile(eframe::glow::FRAGMENT_SHADER, FRAG);
+            let (Some(vs), Some(fs)) = (
+                compile(eframe::glow::VERTEX_SHADER, VERT),
+                compile(eframe::glow::FRAGMENT_SHADER, FRAG),
+            ) else {
+                gl.delete_program(program);
+                return;
+            };
             gl.attach_shader(program, vs);
             gl.attach_shader(program, fs);
             gl.link_program(program);
@@ -191,6 +196,7 @@ pub fn run_gpudemo() -> eframe::Result {
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("GPUデモ")
+                .with_app_id("creative-gpudemo")
                 .with_inner_size([880.0, 620.0]),
             ..Default::default()
         },

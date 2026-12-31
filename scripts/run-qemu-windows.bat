@@ -1,12 +1,12 @@
 @echo off
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
-title AiOS v0.3.4 - QEMU starter
+title AiOS v0.3.5 - QEMU starter
 set LOG=qemu-log.txt
-set IMG=aios-v0.3.4.img
+set IMG=aios-v0.3.5.img
 
 echo ============================================================
-echo  AiOS v0.3.4 - QEMU starter
+echo  AiOS v0.3.5 - QEMU starter
 echo  Log file: %CD%\%LOG%
 echo ============================================================
 echo [%DATE% %TIME%] starter begin > "%LOG%"

@@ -17,7 +17,7 @@
 
 use crate::audio;
 use crate::deliver::{
-    encoder_args, list_encoders, pick_encoder, scale_filter, should_retry_cpu, DeliverPreset,
+    encoder_args, list_encoders, scale_filter, should_retry_cpu, DeliverPreset,
     ExportReport,
 };
 use crate::provider::MediaProvider;
@@ -427,7 +427,15 @@ fn finish_ffmpeg(
             String::from_utf8_lossy(&output.stderr).trim().to_string(),
         ));
     }
-    Ok(())
+    // A zero exit with a missing/empty file is not a finished
+    // export (Kirihari's rule).
+    match std::fs::metadata(out_path) {
+        Ok(meta) if meta.len() > 0 => Ok(()),
+        _ => Err(MediaError::ExportFailed(format!(
+            "書き出しは終了しましたが出力ファイルがありません: {}",
+            out_path.display()
+        ))),
+    }
 }
 
 /// Where rendered RGBA frames go: an FFmpeg child's stdin for
@@ -918,11 +926,7 @@ fn choose_encoder(
     settings: &ExportSettings,
 ) -> Result<(String, std::collections::HashSet<String>), MediaError> {
     let available = list_encoders(tools)?;
-    let encoder = pick_encoder(&available, settings.encoder.as_deref()).ok_or_else(|| {
-        MediaError::ExportFailed(
-            "利用できるH.264エンコーダがありません（h264_qsv / h264_nvenc / h264_vaapi / libx264）".into(),
-        )
-    })?;
+    let encoder = crate::deliver::resolve_encoder(&available, settings.encoder.as_deref())?;
     Ok((encoder, available))
 }
 
@@ -974,15 +978,21 @@ pub fn export_mp4(
         Err(MediaError::Cancelled) => Err(MediaError::Cancelled),
         Err(first) => {
             if should_retry_cpu(&encoder, &available, cancel.load(Ordering::Relaxed)) {
-                export_once(
+                match export_once(
                     tools, project, comp_id, provider, out_path, settings, "libx264", cancel,
                     progress,
-                )?;
-                Ok(ExportReport {
-                    encoder: "libx264".into(),
-                    retried_with_cpu: true,
-                    output_path: out_path.to_path_buf(),
-                })
+                ) {
+                    Ok(()) => Ok(ExportReport {
+                        encoder: "libx264".into(),
+                        retried_with_cpu: true,
+                        output_path: out_path.to_path_buf(),
+                    }),
+                    // Report BOTH errors: the CPU retry must not
+                    // hide the original hardware failure.
+                    Err(cpu) => Err(MediaError::ExportFailed(format!(
+                        "{encoder} での書き出しに失敗し、libx264 での再試行も失敗しました。\n[{encoder}] {first}\n[libx264] {cpu}"
+                    ))),
+                }
             } else {
                 Err(first)
             }
@@ -1035,15 +1045,19 @@ pub fn export_mp4_parallel(
         Err(MediaError::Cancelled) => Err(MediaError::Cancelled),
         Err(first) => {
             if should_retry_cpu(&encoder, &available, cancel.load(Ordering::Relaxed)) {
-                export_parallel_once(
+                match export_parallel_once(
                     tools, project, comp_id, out_path, settings, "libx264", workers, cancel,
                     progress,
-                )?;
-                Ok(ExportReport {
-                    encoder: "libx264".into(),
-                    retried_with_cpu: true,
-                    output_path: out_path.to_path_buf(),
-                })
+                ) {
+                    Ok(()) => Ok(ExportReport {
+                        encoder: "libx264".into(),
+                        retried_with_cpu: true,
+                        output_path: out_path.to_path_buf(),
+                    }),
+                    Err(cpu) => Err(MediaError::ExportFailed(format!(
+                        "{encoder} での書き出しに失敗し、libx264 での再試行も失敗しました。\n[{encoder}] {first}\n[libx264] {cpu}"
+                    ))),
+                }
             } else {
                 Err(first)
             }

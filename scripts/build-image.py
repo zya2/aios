@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 ROOTFS = BUILD / "rootfs"
 OVERLAY = ROOT / "rootfs-overlay"
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 # Unique per build: boot entries use root=PARTUUID= so an installed
 # disk and the USB stick can both be attached without ambiguity.
 ROOT_PARTUUID = uuid.uuid4()
@@ -44,7 +44,7 @@ PACKAGES = [
     "xserver-xorg-video-nouveau", "xserver-xorg-video-intel",
     "xserver-xorg-video-qxl", "xserver-xorg-video-fbdev",
     "x11-xserver-utils", "x11-utils", "xinit", "xdotool",
-    # Lightweight compositor (v0.3.4): without one, moving a window
+    # Lightweight compositor (v0.3.5): without one, moving a window
     # leaves trails because the fullscreen shell only repaints on
     # its 800ms poll, and NVIDIA output tears. picom keeps window
     # pixmaps and presents with vsync; no shadows/fading, so the
@@ -248,6 +248,19 @@ def install_overlay_and_apps():
             print(f"installed {app} ({binary.stat().st_size} bytes)")
         else:
             print(f"WARNING: {app} binary not staged yet ({binary})")
+    # whisper.cpp for Kirihari auto subtitles (v0.3.5): MIT, built
+    # from source, base model bundled so subtitles work offline.
+    # Kirihari searches beside its binary: /usr/local/bin/whisper/.
+    whisper = staged / "whisper"
+    if (whisper / "whisper-cli").exists():
+        dst = ROOTFS / "usr/local/bin/whisper"
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(whisper, dst)
+        os.chmod(dst / "whisper-cli", 0o755)
+        print("installed whisper-cli + base model")
+    else:
+        print("WARNING: whisper-cli not staged; auto subtitles unavailable")
     demo = staged / "demo"
     if demo.exists():
         dst = ROOTFS / "home/creator/Projects/demo"
@@ -308,7 +321,7 @@ def install_overlay_and_apps():
         ("etc/modprobe.d/aios-gpu.conf", 0o644),
         # read by creator-session processes (picom, portal);
         # overlay copies can land 0660 root:root and become
-        # unreadable, which silently disabled both (v0.3.4)
+        # unreadable, which silently disabled both (v0.3.5)
         ("etc/xdg/picom.conf", 0o644),
         ("etc/xdg-desktop-portal/portals.conf", 0o644),
     ]:

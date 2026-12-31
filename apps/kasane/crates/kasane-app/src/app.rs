@@ -819,7 +819,10 @@ impl App {
                 self.collect_rx = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => self.collect_rx = None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.status = "素材収集に失敗: 収集処理が異常終了しました".into();
+                self.collect_rx = None;
+            }
         }
     }
 
@@ -874,9 +877,16 @@ impl App {
         else {
             return;
         };
+        self.import_paths(paths);
+    }
+
+    /// Shared import path for the file dialog and drag & drop.
+    /// Partial failures are reported as such, and a fully failed
+    /// import leaves neither an undo checkpoint nor a dirty flag.
+    fn import_paths(&mut self, paths: Vec<PathBuf>) {
         let tools = self.tools.clone();
-        self.checkpoint();
-        let mut added = 0;
+        let mut added = 0usize;
+        let mut failures: Vec<String> = Vec::new();
         for path in paths {
             // 3D models probe natively (no FFmpeg needed).
             let probed = if kasane_media::tools::is_model_path(&path) {
@@ -884,11 +894,19 @@ impl App {
             } else if let Some(tools) = &tools {
                 probe_media(tools, &path)
             } else {
-                self.status = "素材読み込みにはFFmpegが必要です".into();
+                failures.push(format!(
+                    "{}: 素材読み込みにはFFmpegが必要です",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                ));
                 continue;
             };
             match probed {
                 Ok(info) => {
+                    if added == 0 {
+                        self.checkpoint();
+                    }
                     let id = self.editor.project.alloc_id();
                     self.editor.project.assets.push(Asset {
                         id,
@@ -906,13 +924,100 @@ impl App {
                     });
                     added += 1;
                 }
-                Err(e) => self.status = format!("読み込めませんでした: {e}"),
+                Err(e) => failures.push(format!(
+                    "{}: {e}",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                )),
+            }
+        }
+        match (added, failures.len()) {
+            (0, 0) => {}
+            (added, 0) => {
+                self.status =
+                    format!("素材を{added}件読み込みました（ダブルクリックでソースモニタへ）");
+            }
+            (0, _) => {
+                self.status = format!("素材を読み込めませんでした: {}", failures.join(" / "));
+            }
+            (added, failed) => {
+                self.status = format!(
+                    "素材を{added}件読み込みましたが、{failed}件は失敗しました: {}",
+                    failures.join(" / ")
+                );
             }
         }
         if added > 0 {
-            self.status = format!("素材を{added}件読み込みました（ダブルクリックでソースモニタへ）");
+            self.mark_dirty();
         }
-        self.mark_dirty();
+    }
+
+    /// Drag & drop import: media/model files become素材, a
+    /// `.kasane` project opens through the usual unsaved-changes
+    /// confirmation. Folders are named as unsupported.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let mut media: Vec<PathBuf> = Vec::new();
+        let mut unsupported: Vec<String> = Vec::new();
+        for path in dropped {
+            if path.is_dir() {
+                unsupported.push(format!(
+                    "{}（フォルダは未対応）",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                ));
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("kasane"))
+            {
+                self.request_action(PendingAction::OpenPath(path));
+            } else {
+                media.push(path);
+            }
+        }
+        if !media.is_empty() {
+            self.import_paths(media);
+        }
+        if !unsupported.is_empty() {
+            self.status = format!("取り込めませんでした: {}", unsupported.join(" / "));
+        }
+    }
+
+    /// Overlay shown while files are dragged over the window.
+    fn drop_hover_overlay(&self, ctx: &egui::Context) {
+        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        if !hovering {
+            return;
+        }
+        let rect = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("drop_hover_overlay"),
+        ));
+        painter.rect_filled(
+            rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(20, 40, 70, 160),
+        );
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "ドロップして素材を取り込む",
+            egui::FontId::proportional(28.0),
+            egui::Color32::WHITE,
+        );
     }
 
     pub fn open_project_path(&mut self, path: std::path::PathBuf) {
@@ -1448,6 +1553,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_dropped_files(ctx);
         // Window close: confirm when unsaved, persist workspace.
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             if self.unsaved {
@@ -1503,6 +1609,7 @@ impl eframe::App for App {
         self.unsaved_dialog(ctx);
         self.shortcuts_dialog(ctx);
         self.track_dialog(ctx);
+        self.drop_hover_overlay(ctx);
     }
 }
 

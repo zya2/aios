@@ -23,9 +23,19 @@ pub fn set_password(new: &str) -> String {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return format!("失敗: {e}");
     }
-    match std::fs::write(hash_file(), sha256_hex(new.as_bytes())) {
-        Ok(_) => "パスワードを変更しました".into(),
-        Err(e) => format!("失敗: {e}"),
+    let hash = sha256_hex(new.as_bytes());
+    let tmp = dir.join("passwd.sha256.tmp");
+    if let Err(e) = std::fs::write(&tmp, &hash)
+        .and_then(|_| std::fs::rename(&tmp, hash_file()))
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return format!("失敗: {e}");
+    }
+    // Only claim success when the stored hash verifies.
+    if check_password(new) {
+        "パスワードを変更しました".into()
+    } else {
+        "失敗: 保存したパスワードを確認できません".into()
     }
 }
 
@@ -228,10 +238,14 @@ impl eframe::App for Login {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 if bottom.button("再起動").clicked() {
-                    launch("sudo", &["systemctl", "reboot"]);
+                    if let Err(e) = launch_result("sudo", &["systemctl", "reboot"]) {
+                        self.error = format!("再起動できません: {e}");
+                    }
                 }
                 if bottom.button("電源を切る").clicked() {
-                    launch("sudo", &["systemctl", "poweroff"]);
+                    if let Err(e) = launch_result("sudo", &["systemctl", "poweroff"]) {
+                        self.error = format!("電源を切れません: {e}");
+                    }
                 }
 
                 // ---- bottom-right hint
@@ -252,9 +266,15 @@ impl eframe::App for Login {
 impl Login {
     fn try_login(&mut self) {
         if self.user.trim() == DEMO_USER && check_password(&self.password) {
-            self.done = true;
-            // marker for the session launcher
-            let _ = std::fs::write("/tmp/creative-login-ok", "1");
+            // marker for the session launcher; if it cannot be
+            // written the session would loop back here with no
+            // explanation, so report it instead of pretending.
+            match std::fs::write("/tmp/creative-login-ok", "1") {
+                Ok(_) => self.done = true,
+                Err(e) => {
+                    self.error = format!("ログイン記録を書けません: {e}");
+                }
+            }
         } else {
             self.error = "ユーザー名かパスワードが違います".into();
             self.password.clear();
@@ -274,7 +294,7 @@ pub fn run_login() -> bool {
             .with_decorations(false),
         ..Default::default()
     };
-    let _ = eframe::run_native(
+    if let Err(e) = eframe::run_native(
         "藍OS ログイン",
         options,
         Box::new(|cc| {
@@ -288,7 +308,9 @@ pub fn run_login() -> bool {
                 focused_once: false,
             }))
         }),
-    );
+    ) {
+        eprintln!("aios login: {e}");
+    }
     std::path::Path::new("/tmp/creative-login-ok").exists()
 }
 
