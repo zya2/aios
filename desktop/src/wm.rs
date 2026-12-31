@@ -418,6 +418,15 @@ impl Wm {
                     .height(self.screen_h as u32),
             );
             let _ = self.conn.map_window(win);
+            let _ = self.conn.configure_window(
+                win,
+                &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+            );
+            // No explicit set_input_focus here: forcing focus
+            // before the window is viewable left keyboard focus
+            // nowhere and the login password field received no
+            // keys in QEMU verification (v0.3.4). PointerRoot
+            // default focus worked before; keep it.
             let _ = self.conn.flush();
             return;
         }
@@ -483,6 +492,20 @@ impl Wm {
                         | EventMask::POINTER_MOTION
                         | EventMask::SUBSTRUCTURE_NOTIFY,
                 ),
+        );
+        // Click-to-focus: synchronous passive grab on the client
+        // so a click anywhere in the window raises/focuses it,
+        // then replay the click to the app.
+        let _ = self.conn.grab_button(
+            false,
+            win,
+            EventMask::BUTTON_PRESS,
+            GrabMode::SYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            ButtonIndex::ANY,
+            ModMask::ANY,
         );
         let _ = self.conn.change_save_set(SetMode::INSERT, win);
         let _ = self.conn.reparent_window(win, frame, BORDER as i16, (TITLE + BORDER) as i16);
@@ -686,6 +709,17 @@ impl Wm {
                         let win = e.window;
                         self.apply_geom(win);
                         self.draw_frame(win);
+                    } else if self.is_special(e.window) {
+                        // login/shell: always fullscreen, ignore
+                        // the app's own 800x600 configure requests
+                        let _ = self.conn.configure_window(
+                            e.window,
+                            &ConfigureWindowAux::new()
+                                .x(0)
+                                .y(0)
+                                .width(self.screen_w as u32)
+                                .height(self.screen_h as u32),
+                        );
                     } else {
                         let aux = ConfigureWindowAux::from_configure_request(&e)
                             .sibling(None)
@@ -864,6 +898,12 @@ impl Wm {
                         let _ = self.conn.flush();
                     } else if self.clients.contains_key(&e.event) {
                         self.focus(Some(e.event));
+                        // replay the grabbed click into the app
+                        let _ = self.conn.allow_events(
+                            Allow::REPLAY_POINTER,
+                            x11rb::CURRENT_TIME,
+                        );
+                        let _ = self.conn.flush();
                     }
                 }
                 Event::MotionNotify(e) => {

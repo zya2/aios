@@ -407,7 +407,26 @@ fn restore_from_trash(path: &std::path::Path) -> String {
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    match std::fs::rename(path, &dest) {
+    // Never silently overwrite an existing file on restore.
+    if dest.exists() {
+        let stem = dest.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let ext = dest.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let parent = dest.parent().map(|p| p.to_path_buf()).unwrap_or_else(home);
+        let mut n = 1;
+        loop {
+            let cand = parent.join(format!("{stem} ({n}){ext}"));
+            if !cand.exists() {
+                dest = cand;
+                break;
+            }
+            n += 1;
+        }
+    }
+    // rename fails across devices (USB trash); fall back to copy.
+    let moved = std::fs::rename(path, &dest).or_else(|_| {
+        std::fs::copy(path, &dest).and_then(|_| std::fs::remove_file(path))
+    });
+    match moved {
         Ok(_) => {
             let _ = std::fs::remove_file(&info);
             format!("戻しました: {}", dest.display())
@@ -545,6 +564,7 @@ struct Monitor {
     gpu_pct: Option<f32>,
     renderer: String,
     kernel: String,
+    display_text: String,
 }
 
 fn read_cpu() -> (u64, u64) {
@@ -580,6 +600,7 @@ fn gpu_info() -> (String, Option<f32>) {
         }
     }
     // NVIDIA proprietary
+    let mut smi_pct: Option<f32> = None;
     if let Ok(out) = std::process::Command::new("nvidia-smi")
         .args([
             "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
@@ -594,14 +615,15 @@ fn gpu_info() -> (String, Option<f32>) {
                 .nth(1)
                 .and_then(|s| s.trim().parse::<f32>().ok());
             lines.push(format!("NVIDIA: {text}"));
-            return (lines.join("\n"), pct);
+            // fall through: still show cards + logs below
+            smi_pct = pct;
         }
     }
     // DRM sysfs: every card, with the kernel driver actually
     // bound to it. simpledrm (EFI GOP framebuffer, CPU rendering)
     // has no PCI vendor file; label it instead of showing an
     // empty vendor=.
-    let mut pct = None;
+    let mut pct = smi_pct;
     let mut cards: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
         for e in rd.flatten() {
@@ -653,6 +675,47 @@ fn gpu_info() -> (String, Option<f32>) {
         }
         lines.push(line);
     }
+    // v0.3.3: show the actual failure evidence, not just a
+    // generic reason. Tail of the aios-gpu log (modprobe exit
+    // codes, dmesg NVRM/nouveau lines) plus the Xorg log lines
+    // that say which driver/glamor/DRI path X actually took.
+    // One photo of this screen should explain llvmpipe.
+    if let Ok(log) = std::fs::read_to_string("/var/log/aios-gpu.log") {
+        let tail: Vec<&str> = log.lines().rev().take(28).collect();
+        if !tail.is_empty() {
+            lines.push("--- GPU起動ログ（/var/log/aios-gpu.log 末尾） ---".into());
+            for l in tail.iter().rev() {
+                lines.push((*l).to_string());
+            }
+        }
+    }
+    for path in ["/tmp/xorg.log", "/var/log/Xorg.0.log"] {
+        if let Ok(log) = std::fs::read_to_string(path) {
+            let hits: Vec<&str> = log
+                .lines()
+                .filter(|l| {
+                    let s = l.to_lowercase();
+                    s.contains("modesetting")
+                        || s.contains("nvidia")
+                        || s.contains("nouveau")
+                        || s.contains("glamor")
+                        || s.contains("dri")
+                        || s.contains("llvmpipe")
+                        || s.contains("aiglx")
+                        || s.contains("(ee)")
+                })
+                .rev()
+                .take(14)
+                .collect();
+            if !hits.is_empty() {
+                lines.push(format!("--- Xorgログ要点（{path}） ---"));
+                for l in hits.iter().rev() {
+                    lines.push((*l).trim().to_string());
+                }
+            }
+            break;
+        }
+    }
     if lines.is_empty() {
         ("GPU情報なし（/sys/class/drm）".into(), None)
     } else {
@@ -694,6 +757,7 @@ impl Monitor {
                 );
             }
         }
+        self.display_text = current_display_text();
         let (gtext, gpct) = gpu_info();
         self.gpu_text = gtext;
         self.gpu_pct = gpct;
@@ -739,6 +803,7 @@ impl eframe::App for Monitor {
             ui.heading("システム / GPU モニタ");
             ui.label(format!("カーネル: {}", self.kernel));
             ui.label(format!("OpenGLレンダラ: {}", self.renderer));
+            ui.label(&self.display_text);
             history_graph(ui, &self.cpu_hist, &format!("CPU {:.0}%", self.cpu_pct), &scheme);
             ui.add(egui::ProgressBar::new(self.mem_pct / 100.0).text(format!("メモリ {} ({:.0}%)", self.mem_text, self.mem_pct)));
             match self.gpu_pct {
@@ -748,7 +813,15 @@ impl eframe::App for Monitor {
                 }
             }
             ui.separator();
-            ui.label(&self.gpu_text);
+            egui::ScrollArea::vertical()
+                .max_height(380.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&self.gpu_text)
+                            .monospace()
+                            .size(11.0),
+                    );
+                });
             if ui.button("GPUデモを開く").clicked() {
                 launch_self("gpudemo", &[]);
             }
@@ -775,7 +848,7 @@ pub fn run_monitor() -> eframe::Result {
         .to_string();
     eframe::run_native(
         "システムモニタ",
-        options("システム / GPU モニタ", 560.0, 520.0),
+        options("システム / GPU モニタ", 760.0, 720.0),
         Box::new(move |cc| {
             init(&cc.egui_ctx);
             let mut m = Monitor {
@@ -790,6 +863,7 @@ pub fn run_monitor() -> eframe::Result {
                 gpu_pct: None,
                 renderer,
                 kernel,
+                display_text: String::new(),
             };
             m.refresh();
             Ok(Box::new(m))
@@ -797,12 +871,167 @@ pub fn run_monitor() -> eframe::Result {
     )
 }
 
+// ---------------------------------------------------------------- display modes
+/// One xrandr mode with every refresh rate the monitor offers
+/// for it (v0.3.4: refresh-rate selection in Settings).
+#[derive(Clone, Debug, PartialEq)]
+struct DisplayMode {
+    name: String,
+    rates: Vec<String>,
+    current_rate: Option<String>,
+    preferred_rate: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct DisplayOutput {
+    name: String,
+    modes: Vec<DisplayMode>,
+    current_mode: String,
+}
+
+impl DisplayOutput {
+    fn current(&self) -> Option<&DisplayMode> {
+        self.modes.iter().find(|m| m.name == self.current_mode)
+    }
+    fn current_rate(&self) -> Option<&str> {
+        self.current().and_then(|m| m.current_rate.as_deref())
+    }
+}
+
+/// Parse `xrandr --query`. Mode lines look like:
+/// `   1920x1080     60.00*+  59.94    50.00`
+/// (`*` = current rate, `+` = preferred rate; interlaced modes
+/// carry an `i` suffix on the rate).
+fn parse_xrandr(text: &str) -> Vec<DisplayOutput> {
+    let mut outputs: Vec<DisplayOutput> = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with(' ') && line.contains(" connected") {
+            let name = line.split_whitespace().next().unwrap_or("").to_string();
+            // current mode looks like 1920x1080+0+0 in the header
+            let current_mode = line
+                .split_whitespace()
+                .find(|t| t.contains('x') && t.contains('+'))
+                .and_then(|t| t.split('+').next())
+                .unwrap_or("")
+                .to_string();
+            outputs.push(DisplayOutput {
+                name,
+                modes: Vec::new(),
+                current_mode,
+            });
+        } else if line.starts_with("   ") {
+            let Some(out) = outputs.last_mut() else { continue };
+            let mut toks = line.split_whitespace();
+            let Some(mode_name) = toks.next() else { continue };
+            if !mode_name.contains('x') {
+                continue;
+            }
+            let mut mode = DisplayMode {
+                name: mode_name.to_string(),
+                rates: Vec::new(),
+                current_rate: None,
+                preferred_rate: None,
+            };
+            for tok in toks {
+                let rate = tok.trim_end_matches(['*', '+']);
+                // rates are numeric, optionally with an `i` suffix
+                let numeric = rate.trim_end_matches('i');
+                if numeric.is_empty()
+                    || !numeric.chars().all(|c| c.is_ascii_digit() || c == '.')
+                {
+                    continue;
+                }
+                if tok.contains('*') {
+                    mode.current_rate = Some(rate.to_string());
+                }
+                if tok.contains('+') {
+                    mode.preferred_rate = Some(rate.to_string());
+                }
+                if !mode.rates.iter().any(|r| r == rate) {
+                    mode.rates.push(rate.to_string());
+                }
+            }
+            if let Some(existing) = out.modes.iter_mut().find(|m| m.name == mode.name) {
+                for r in mode.rates {
+                    if !existing.rates.contains(&r) {
+                        existing.rates.push(r);
+                    }
+                }
+                if existing.current_rate.is_none() {
+                    existing.current_rate = mode.current_rate;
+                }
+                if existing.preferred_rate.is_none() {
+                    existing.preferred_rate = mode.preferred_rate;
+                }
+            } else {
+                out.modes.push(mode);
+            }
+        }
+    }
+    outputs
+}
+
+/// "1920x1080 @ 60.00Hz" for every connected output (monitor).
+fn current_display_text() -> String {
+    let outputs = parse_xrandr(&cmd_out("xrandr", &["--query"]));
+    if outputs.is_empty() {
+        return "画面: 不明（xrandr）".to_string();
+    }
+    outputs
+        .iter()
+        .map(|o| match (o.current_mode.is_empty(), o.current_rate()) {
+            (false, Some(r)) => format!("画面: {} {} @ {}Hz", o.name, o.current_mode, r),
+            (false, None) => format!("画面: {} {}", o.name, o.current_mode),
+            _ => format!("画面: {}（表示なし）", o.name),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod xrandr_tests {
+    use super::*;
+
+    #[test]
+    fn parses_modes_and_rates() {
+        let text = "Screen 0: minimum 320 x 200, current 1920 x 1080, maximum 16384 x 16384\n\
+            DP-0 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 527mm x 296mm\n   \
+            1920x1080     60.00*+  59.94    50.00\n   \
+            1920x1080i    60.00    50.00\n   \
+            1280x720      60.00    50.00\n\
+            HDMI-0 disconnected (normal left inverted right x axis y axis)\n";
+        let outs = parse_xrandr(text);
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].name, "DP-0");
+        assert_eq!(outs[0].current_mode, "1920x1080");
+        assert_eq!(outs[0].current_rate(), Some("60.00"));
+        let m = &outs[0].modes[0];
+        assert_eq!(m.rates, vec!["60.00", "59.94", "50.00"]);
+        assert_eq!(m.preferred_rate.as_deref(), Some("60.00"));
+        assert_eq!(outs[0].modes.len(), 3);
+    }
+
+    #[test]
+    fn parses_high_refresh_and_no_current() {
+        let text = "DP-1 connected 2560x1440+0+0 (normal) 600mm x 340mm\n   \
+            2560x1440    165.00*  144.00+ 120.00  60.00\n\
+            eDP-1 connected (normal) 310mm x 170mm\n   \
+            1920x1080     60.02+  48.00\n";
+        let outs = parse_xrandr(text);
+        assert_eq!(outs.len(), 2);
+        assert_eq!(outs[0].current_rate(), Some("165.00"));
+        assert_eq!(outs[0].modes[0].preferred_rate.as_deref(), Some("144.00"));
+        assert_eq!(outs[1].current_mode, "");
+        assert_eq!(outs[1].current_rate(), None);
+    }
+}
+
 // ---------------------------------------------------------------- settings
 struct Settings {
     tab: usize,
     status: String,
     // display
-    outputs: Vec<(String, Vec<String>, String)>, // name, modes, current
+    outputs: Vec<DisplayOutput>,
     scale_pct: u32,
     // network
     net_text: String,
@@ -857,39 +1086,53 @@ fn cmd_out(cmd: &str, args: &[&str]) -> String {
 
 impl Settings {
     fn refresh_display(&mut self) {
-        self.outputs.clear();
-        let text = cmd_out("xrandr", &["--query"]);
-        let mut cur: Option<(String, Vec<String>, String)> = None;
-        for line in text.lines() {
-            if !line.starts_with(' ') && line.contains(" connected") {
-                if let Some(o) = cur.take() {
-                    self.outputs.push(o);
-                }
-                let name = line.split_whitespace().next().unwrap_or("").to_string();
-                // current mode looks like 1920x1080+0+0 in the header
-                let current = line
-                    .split_whitespace()
-                    .find(|t| t.contains('x') && t.contains('+'))
-                    .and_then(|t| t.split('+').next())
-                    .unwrap_or("")
-                    .to_string();
-                cur = Some((name, Vec::new(), current));
-            } else if line.starts_with("   ") {
-                if let Some((_, modes, _)) = cur.as_mut() {
-                    if let Some(m) = line.split_whitespace().next() {
-                        if m.contains('x') && !modes.contains(&m.to_string()) {
-                            modes.push(m.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(o) = cur.take() {
-            self.outputs.push(o);
-        }
+        self.outputs = parse_xrandr(&cmd_out("xrandr", &["--query"]));
         self.scale_pct = setting_get("scale_pct")
             .and_then(|s| s.parse().ok())
             .unwrap_or(100);
+    }
+
+    /// Apply mode (+rate when given). On failure, re-apply the
+    /// previous mode/rate so the screen never stays broken, and
+    /// report the reason (v0.3.4 refresh-rate selection).
+    fn apply_display(&mut self, name: &str, mode: &str, rate: Option<&str>) {
+        let prev = self
+            .outputs
+            .iter()
+            .find(|o| o.name == name)
+            .map(|o| (o.current_mode.clone(), o.current_rate().map(str::to_string)));
+        let mut args = vec!["--output", name, "--mode", mode];
+        if let Some(r) = rate {
+            args.push("--rate");
+            args.push(r);
+        }
+        let (ok, out) = cmd_run("xrandr", &args);
+        if ok {
+            setting_set("display_output", name);
+            setting_set("display_mode", mode);
+            match rate {
+                Some(r) => setting_set("display_rate", r),
+                None => setting_set("display_rate", ""),
+            }
+            self.status = match rate {
+                Some(r) => format!("{name} を {mode} @ {r}Hz にしました（次回ログイン後も保持）"),
+                None => format!("{name} を {mode} にしました（次回ログイン後も保持）"),
+            };
+        } else {
+            // revert to the previous mode/rate
+            if let Some((pm, pr)) = prev {
+                if !pm.is_empty() {
+                    let mut rargs = vec!["--output", name, "--mode", pm.as_str()];
+                    if let Some(r) = pr.as_deref() {
+                        rargs.push("--rate");
+                        rargs.push(r);
+                    }
+                    let _ = cmd_run("xrandr", &rargs);
+                }
+            }
+            self.status = format!("失敗したため元の表示に戻しました: {out}");
+        }
+        self.refresh_display();
     }
 
     fn refresh_network(&mut self) {
@@ -1022,33 +1265,60 @@ impl eframe::App for Settings {
                         ui.label("接続中のディスプレイが見つかりません（xrandr）");
                     }
                     let outputs = self.outputs.clone();
-                    for (name, modes, current) in &outputs {
-                        ui.label(format!("{name}（現在: {}）", if current.is_empty() { "不明" } else { current }));
+                    for out in &outputs {
+                        let cur_rate = out.current_rate().unwrap_or("不明");
+                        ui.label(format!(
+                            "{}（現在: {} @ {}Hz）",
+                            out.name,
+                            if out.current_mode.is_empty() { "不明" } else { &out.current_mode },
+                            cur_rate
+                        ));
+                        ui.label("解像度:");
                         ui.horizontal_wrapped(|ui| {
-                            for mode in modes.iter().take(12) {
-                                let label = if mode == current {
-                                    format!("● {mode}")
+                            for mode in out.modes.iter().take(12) {
+                                let label = if mode.name == out.current_mode {
+                                    format!("● {}", mode.name)
                                 } else {
-                                    mode.clone()
+                                    mode.name.clone()
                                 };
                                 if ui.button(label).clicked() {
-                                    let (ok, out) = cmd_run(
-                                        "xrandr",
-                                        &["--output", name, "--mode", mode],
+                                    // keep the current rate when the new
+                                    // mode offers it, else preferred rate
+                                    let rate = out
+                                        .current_rate()
+                                        .filter(|r| mode.rates.iter().any(|x| x == r))
+                                        .map(str::to_string)
+                                        .or_else(|| mode.preferred_rate.clone());
+                                    self.apply_display(
+                                        &out.name.clone(),
+                                        &mode.name.clone(),
+                                        rate.as_deref(),
                                     );
-                                    if ok {
-                                        setting_set("display_output", name);
-                                        setting_set("display_mode", mode);
-                                        self.status = format!(
-                                            "{name} を {mode} にしました（次回ログイン後も保持）"
-                                        );
-                                    } else {
-                                        self.status = format!("失敗: {out}");
-                                    }
-                                    self.refresh_display();
                                 }
                             }
                         });
+                        if let Some(mode) = out.current() {
+                            ui.label(format!(
+                                "リフレッシュレート（{} で選べるもの）:",
+                                mode.name
+                            ));
+                            ui.horizontal_wrapped(|ui| {
+                                for rate in &mode.rates {
+                                    let label = if Some(rate.as_str()) == mode.current_rate.as_deref() {
+                                        format!("● {rate}Hz")
+                                    } else {
+                                        format!("{rate}Hz")
+                                    };
+                                    if ui.button(label).clicked() {
+                                        self.apply_display(
+                                            &out.name.clone(),
+                                            &mode.name.clone(),
+                                            Some(rate.as_str()),
+                                        );
+                                    }
+                                }
+                            });
+                        }
                     }
                     ui.separator();
                     ui.label("表示の拡大率（文字の大きさ）");
@@ -1396,9 +1666,17 @@ impl eframe::App for Settings {
                                 .spawn()
                             {
                                 if let Some(mut stdin) = child.stdin.take() {
-                                    let _ = stdin.write_all(self.new_password.as_bytes());
+                                    // helper uses `read -r`, which fails
+                                    // on EOF without a trailing newline
+                                    let _ = writeln!(stdin, "{}", self.new_password);
                                 }
-                                let _ = child.wait();
+                                let synced = child
+                                    .wait()
+                                    .map(|st| st.success())
+                                    .unwrap_or(false);
+                                if !synced {
+                                    self.status = "ログイン用パスワードは変更しましたが、システムパスワードの同期に失敗しました".into();
+                                }
                             }
                             self.cur_password.clear();
                             self.new_password.clear();
@@ -1676,6 +1954,16 @@ impl Installer {
                 .spawn();
             match child {
                 Ok(mut c) => {
+                    // Drain stderr too: an unread pipe fills at
+                    // 64KB and blocks the installer mid-run.
+                    if let Some(err) = c.stderr.take() {
+                        let tx2 = tx.clone();
+                        std::thread::spawn(move || {
+                            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                                let _ = tx2.send(format!("FAILED {line}"));
+                            }
+                        });
+                    }
                     if let Some(out) = c.stdout.take() {
                         for line in BufReader::new(out).lines().map_while(Result::ok) {
                             let _ = tx.send(line);

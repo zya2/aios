@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 ROOTFS = BUILD / "rootfs"
 OVERLAY = ROOT / "rootfs-overlay"
-VERSION = "0.3.2"
+VERSION = "0.3.4"
 # Unique per build: boot entries use root=PARTUUID= so an installed
 # disk and the USB stick can both be attached without ambiguity.
 ROOT_PARTUUID = uuid.uuid4()
@@ -44,10 +44,19 @@ PACKAGES = [
     "xserver-xorg-video-nouveau", "xserver-xorg-video-intel",
     "xserver-xorg-video-qxl", "xserver-xorg-video-fbdev",
     "x11-xserver-utils", "x11-utils", "xinit", "xdotool",
+    # Lightweight compositor (v0.3.4): without one, moving a window
+    # leaves trails because the fullscreen shell only repaints on
+    # its 800ms poll, and NVIDIA output tears. picom keeps window
+    # pixmaps and presents with vsync; no shadows/fading, so the
+    # Indigo-style look is unchanged.
+    "picom",
     "libgl1-mesa-dri", "mesa-utils", "mesa-vulkan-drivers", "vulkan-tools",
     "mesa-va-drivers", "intel-media-va-driver", "vainfo",
     "firmware-linux-free", "firmware-misc-nonfree", "firmware-iwlwifi",
     "firmware-realtek", "firmware-intel-graphics",
+    # GP10x (GTX 1060) signed firmware: without it nouveau has
+    # modesetting only and Mesa renders via llvmpipe (v0.3.3).
+    "firmware-nvidia-graphics",
     "firefox-esr", "alacritty", "ffmpeg",
     "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-dejavu-core",
     "fcitx5", "fcitx5-mozc", "fcitx5-frontend-gtk3", "fcitx5-frontend-gtk4",
@@ -66,7 +75,7 @@ PACKAGES = [
     "nvidia-driver-libs", "nvidia-driver-bin", "xserver-xorg-video-nvidia",
     "nvidia-vdpau-driver", "nvidia-alternative", "nvidia-support",
     "libnvidia-encode1", "nvidia-vaapi-driver", "nvidia-settings",
-    "libcuda1",
+    "libcuda1", "nvidia-smi", "nvidia-kernel-common",
 ]
 
 
@@ -297,6 +306,11 @@ def install_overlay_and_apps():
         ("etc/polkit-1/rules.d/49-aios-creator.rules", 0o644),
         ("etc/sudoers.d/creative-power", 0o440),
         ("etc/modprobe.d/aios-gpu.conf", 0o644),
+        # read by creator-session processes (picom, portal);
+        # overlay copies can land 0660 root:root and become
+        # unreadable, which silently disabled both (v0.3.4)
+        ("etc/xdg/picom.conf", 0o644),
+        ("etc/xdg-desktop-portal/portals.conf", 0o644),
     ]:
         fp = ROOTFS / path
         if fp.exists():
@@ -379,7 +393,9 @@ def build_esp(kernel_path):
         "aios.conf": (
             "title AiOS " + VERSION + "\n"
             "linux /vmlinuz-creative\n"
-            f"options {base_opts}\n"
+            # modeset+fbdev: documented workaround for the
+            # proprietary driver vs simpledrm coexistence issue.
+            f"options {base_opts} nvidia-drm.modeset=1 nvidia-drm.fbdev=1\n"
         ),
         "aios-nouveau.conf": (
             "title AiOS " + VERSION + " (nouveau)\n"

@@ -3,6 +3,7 @@
 # launcher; systemd is PID 1 only (udev/dbus/PipeWire plumbing).
 export DISPLAY=:0
 export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=AiOS
 export GTK_IM_MODULE=fcitx
 export QT_IM_MODULE=fcitx
 export XMODIFIERS=@im=fcitx
@@ -48,7 +49,7 @@ chmod 700 /run/user/1000
 # (PipeWire+WirePlumber+Pulse compat), USB automount (udiskie),
 # persisted display/keyboard/mouse settings, then the desktop.
 runuser -u creator -- env DISPLAY=:0 HOME=/home/creator USER=creator \
-  XDG_RUNTIME_DIR=/run/user/1000 GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx \
+  XDG_RUNTIME_DIR=/run/user/1000 XDG_CURRENT_DESKTOP=AiOS GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx \
   XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx dbus-run-session -- /bin/sh -c '
     /usr/local/bin/aios-apply-settings 2>/dev/null || true
     pipewire >/tmp/pipewire.log 2>&1 &
@@ -56,6 +57,24 @@ runuser -u creator -- env DISPLAY=:0 HOME=/home/creator USER=creator \
     wireplumber >/tmp/wireplumber.log 2>&1 &
     pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
     udiskie --no-notify --no-tray >/tmp/udiskie.log 2>&1 &
+    # Compositor (v0.3.4): window pixmaps + vsync presentation.
+    # Without it, dragging left trails (shell repaints on an
+    # 800ms poll) and NVIDIA output tore. GLX backend uses the
+    # GPU when a real driver is up; on CPU rendering (QEMU /
+    # simpledrm) fall back to xrender, and if even that fails,
+    # run without a compositor rather than no desktop.
+    if command -v picom >/dev/null 2>&1; then
+      picom --config /etc/xdg/picom.conf >/tmp/picom.log 2>&1 &
+      sleep 1
+      if ! pgrep -x picom >/dev/null 2>&1; then
+        echo "AiOS: picom glx failed, retrying xrender" >>/tmp/picom.log
+        picom --config /etc/xdg/picom.conf --backend xrender \
+          >>/tmp/picom.log 2>&1 &
+        sleep 1
+        pgrep -x picom >/dev/null 2>&1 || \
+          echo "AiOS: picom unavailable, continuing without compositor" >>/tmp/picom.log
+      fi
+    fi
     exec /usr/local/bin/creative-desktop session
   '
 kill $XPID 2>/dev/null || true

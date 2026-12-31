@@ -13,9 +13,28 @@
 # the EFI GOP framebuffer as card0, so a proprietary probe failure
 # was reported as success and nouveau was never tried (real
 # hardware GTX 1060, 2026-12-31: llvmpipe + card0 vendor empty).
-# Every step is logged to /var/log/aios-gpu.log and the final
-# state to /run/aios-gpu.status so the system monitor can show
-# which driver is active and why a fallback happened.
+#
+# v0.3.3: on real hardware the proprietary stack still did not
+# become active and nouveau bound but rendered via llvmpipe.
+# Hardening, based on the known simpledrm/proprietary conflict
+# (NVIDIA driver is not compatible with a coexisting simpledrm
+# framebuffer; fbdev=1 and/or removing simpledrm first are the
+# documented workarounds):
+#   * unbind simpledrm before loading the proprietary stack
+#     (rebind it if every GPU driver fails, so the console and
+#     login screen still appear);
+#   * load nvidia -> nvidia_modeset -> nvidia_drm step by step
+#     with modeset=1 fbdev=1, logging each step's exit code,
+#     /proc/driver/nvidia/version, lsmod and dmesg NVRM lines;
+#   * wait longer for the DRM card and retry once;
+#   * create /dev/nvidia* nodes if udev did not;
+#   * nouveau fallback gets the GP106 firmware from
+#     firmware-nvidia-graphics (added v0.3.3; without it Pascal
+#     nouveau has modesetting only and Mesa falls back to
+#     llvmpipe).
+# Every step is logged to /var/log/aios-gpu.log (the system
+# monitor shows the tail) and the final state to
+# /run/aios-gpu.status.
 LOG=/var/log/aios-gpu.log
 STATUS=/run/aios-gpu.status
 mkdir -p /var/log /run
@@ -28,12 +47,14 @@ set_status() {
   # in the system monitor; keep it one line).
   printf 'driver=%s\nreason=%s\n' "$1" "$2" > "$STATUS" 2>/dev/null || true
   log "result: driver=$1 reason=$2"
+  echo "AiOS GPU: driver=$1" > /dev/tty1 2>/dev/null || true
 }
 # Print the DRM card name (cardN) bound to an NVIDIA PCI device,
 # or nothing. simpledrm's device has no vendor file, so it can
 # never match this.
 nvidia_card() {
   for d in /sys/class/drm/card[0-9]*; do
+    case "$d" in *-* ) continue ;; esac
     [ -e "$d/device/vendor" ] || continue
     v=$(cat "$d/device/vendor" 2>/dev/null)
     if [ "$v" = "0x10de" ]; then
@@ -44,7 +65,6 @@ nvidia_card() {
   return 1
 }
 card_driver() {
-  # $1 = cardN; print kernel driver name bound to it.
   drv=$(readlink "/sys/class/drm/$1/device/driver" 2>/dev/null)
   basename "${drv:-unknown}"
 }
@@ -61,8 +81,57 @@ wait_nvidia_card() {
   done
   return 1
 }
-dmesg_tail() {
-  dmesg 2>/dev/null | grep -iE 'NVRM|nvidia|nouveau' | tail -15 >> "$LOG" 2>/dev/null || true
+dump_diag() {
+  # Snapshot everything needed to explain a failure from one
+  # monitor photo: module state, device nodes, kernel messages.
+  {
+    echo "--- diag: lsmod (nvidia/nouveau) ---"
+    lsmod 2>/dev/null | grep -E '^(nvidia|nouveau)' || echo "(none loaded)"
+    echo "--- diag: /proc/driver/nvidia/version ---"
+    cat /proc/driver/nvidia/version 2>/dev/null || echo "(absent)"
+    echo "--- diag: /dev/dri, /dev/nvidia* ---"
+    ls -l /dev/dri /dev/nvidia* 2>&1
+    echo "--- diag: lspci GPU ---"
+    lspci -nnk 2>/dev/null | grep -A3 -iE 'vga|3d controller|display' || true
+    echo "--- diag: dmesg NVRM/nvidia/nouveau (last 25) ---"
+    dmesg 2>/dev/null | grep -iE 'NVRM|nvidia|nouveau|simpledrm|aperture' | tail -25
+  } >> "$LOG" 2>&1
+}
+# simpledrm (EFI GOP framebuffer) coexistence is a known
+# proprietary-driver incompatibility. Unbind it before loading
+# the proprietary stack; remember to rebind on total failure so
+# the text console / login still shows.
+SIMPLEDRM_DEV=""
+unbind_simpledrm() {
+  for d in /sys/bus/platform/devices/simple-framebuffer*; do
+    [ -e "$d" ] || continue
+    if [ -e "$d/driver" ]; then
+      SIMPLEDRM_DEV=$(basename "$d")
+      log "unbinding simpledrm device $SIMPLEDRM_DEV before proprietary load"
+      echo "$SIMPLEDRM_DEV" > /sys/bus/platform/drivers/simpledrm/unbind 2>>"$LOG" \
+        || log "simpledrm unbind failed (continuing anyway)"
+    fi
+  done
+}
+rebind_simpledrm() {
+  if [ -n "$SIMPLEDRM_DEV" ]; then
+    log "rebinding simpledrm device $SIMPLEDRM_DEV (console fallback)"
+    echo "$SIMPLEDRM_DEV" > /sys/bus/platform/drivers/simpledrm/bind 2>>"$LOG" || true
+    SIMPLEDRM_DEV=""
+  fi
+}
+make_nvidia_nodes() {
+  # Normally udev/devtmpfs creates these; create any missing ones
+  # so userspace (Xorg, nvidia-smi, CUDA/NVENC) can open the GPU.
+  [ -e /dev/nvidiactl ] || mknod -m 666 /dev/nvidiactl c 195 255 2>>"$LOG" || true
+  i=0
+  while [ $i -lt 4 ]; do
+    [ -e "/dev/nvidia$i" ] || mknod -m 666 "/dev/nvidia$i" c 195 $i 2>>"$LOG" || true
+    i=$((i + 1))
+  done
+  if [ -e /proc/driver/nvidia/capabilities ]; then
+    log "nvidia capabilities present"
+  fi
 }
 
 CMDLINE=$(cat /proc/cmdline)
@@ -78,21 +147,30 @@ if ! lspci -n 2>/dev/null | grep -qiE '030[0-2]: 10de:'; then
   set_status none "NVIDIA GPUが見つかりません（内蔵GPU/仮想GPUで動作）"
   exit 0
 fi
-log "NVIDIA GPU found: $(lspci -n 2>/dev/null | grep -iE '030[0-2]: 10de:' | head -1)"
+log "NVIDIA GPU found: $(lspci -nn 2>/dev/null | grep -iE 'vga|3d controller' | grep -i nvidia | head -1)"
 
 try_nouveau() {
   log "loading nouveau..."
-  if timeout 60 modprobe nouveau >>"$LOG" 2>&1; then
-    if c=$(wait_nvidia_card 15); then
-      set_status nouveau "nouveauが有効です（$c）。$1"
-      return 0
+  timeout 60 modprobe nouveau >>"$LOG" 2>&1
+  rc=$?
+  log "modprobe nouveau rc=$rc"
+  if [ $rc -eq 0 ] && c=$(wait_nvidia_card 20); then
+    # GP106 acceleration firmware (firmware-nvidia-graphics);
+    # log whether it is present so llvmpipe can be explained.
+    if ls /usr/lib/firmware/nvidia/gp10*/gr/fecs_bl.bin >/dev/null 2>&1 \
+       || ls /lib/firmware/nvidia/gp10*/gr/fecs_bl.bin >/dev/null 2>&1; then
+      log "nouveau: GP10x acceleration firmware present"
+    else
+      log "nouveau: WARNING GP10x firmware absent; Mesa may fall back to llvmpipe"
     fi
-    log "nouveau loaded but no NVIDIA DRM card appeared"
-  else
-    log "nouveau modprobe failed or timed out (rc=$?)"
+    dump_diag
+    set_status nouveau "nouveauが有効です（$c）。$1"
+    return 0
   fi
-  dmesg_tail
-  set_status simpledrm "GPUドライバーが有効にならずCPU描画です。$1 詳細は/var/log/aios-gpu.log"
+  log "nouveau did not produce an NVIDIA DRM card"
+  dump_diag
+  rebind_simpledrm
+  set_status simpledrm "GPUドライバーが有効にならずCPU描画です。$1 詳細はモニタ下部のログ"
   return 1
 }
 
@@ -103,25 +181,51 @@ case "$CMDLINE" in
 esac
 
 echo "AiOS: loading NVIDIA proprietary driver (fallback to nouveau on failure)..."
-log "loading NVIDIA proprietary (nvidia_drm modeset=1)..."
-if timeout 60 modprobe nvidia_drm modeset=1 >>"$LOG" 2>&1; then
-  if c=$(wait_nvidia_card 15); then
+# If udev already brought the proprietary card up, keep it.
+if c=$(nvidia_card) && [ "$(card_driver "$c")" = "nvidia-drm" ]; then
+  log "proprietary already active: $c"
+  make_nvidia_nodes
+  set_status nvidia "NVIDIA純正ドライバーが有効です（$c）"
+  exit 0
+fi
+
+attempt=1
+while [ $attempt -le 2 ]; do
+  log "proprietary attempt $attempt: unbind simpledrm, load stack step by step"
+  unbind_simpledrm
+  ok=1
+  for mod in "nvidia" "nvidia_modeset" "nvidia_drm modeset=1 fbdev=1"; do
+    # shellcheck disable=SC2086
+    timeout 60 modprobe $mod >>"$LOG" 2>&1
+    rc=$?
+    log "modprobe $mod rc=$rc"
+    [ $rc -eq 0 ] || ok=0
+  done
+  if [ $ok -eq 1 ] && c=$(wait_nvidia_card 30); then
     log "NVIDIA DRM card: $c driver=$(card_driver "$c")"
-    timeout 15 modprobe nvidia_uvm >>"$LOG" 2>&1 || true
+    timeout 15 modprobe nvidia_uvm >>"$LOG" 2>&1
+    log "modprobe nvidia_uvm rc=$?"
+    make_nvidia_nodes
     if command -v nvidia-smi >/dev/null 2>&1; then
       smi=$(timeout 15 nvidia-smi --query-gpu=name,driver_version \
             --format=csv,noheader 2>>"$LOG" | head -1)
       log "nvidia-smi: ${smi:-failed}"
+    else
+      log "nvidia-smi: not installed"
     fi
+    dump_diag
     set_status nvidia "NVIDIA純正ドライバーが有効です（$c）"
     exit 0
   fi
-  log "proprietary modules loaded but no NVIDIA DRM card (probe failed)"
-else
-  log "proprietary modprobe failed or timed out (rc=$?)"
-fi
-dmesg_tail
-# Make sure a half-loaded proprietary stack does not block nouveau.
-modprobe -r nvidia_drm nvidia_modeset nvidia_uvm nvidia >>"$LOG" 2>&1 || true
+  log "proprietary attempt $attempt failed (ok=$ok, no NVIDIA DRM card)"
+  dump_diag
+  # Clean slate before retry / nouveau: a half-loaded proprietary
+  # stack must not block nouveau.
+  modprobe -r nvidia_drm nvidia_modeset nvidia_uvm nvidia >>"$LOG" 2>&1
+  log "modprobe -r proprietary stack rc=$?"
+  attempt=$((attempt + 1))
+  sleep 2
+done
+
 try_nouveau "NVIDIA純正が有効にならなかったためnouveauに切り替えました。"
 exit 0

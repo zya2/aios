@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const VERSION: &str = "0.3.2";
+pub const VERSION: &str = "0.3.4";
 pub const OS_NAME: &str = "藍OS";
 pub const OS_NAME_EN: &str = "AiOS";
 
@@ -314,13 +314,17 @@ pub fn paint_backdrop_style(
     }
 }
 
-pub fn launch(cmd: &str, args: &[&str]) {
-    let _ = Command::new(cmd)
+/// Returns false when the command could not be started at all,
+/// so callers can tell the user instead of silently doing
+/// nothing (the file-dialog bug class).
+pub fn launch(cmd: &str, args: &[&str]) -> bool {
+    Command::new(cmd)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+        .is_ok()
 }
 
 pub fn launch_self(mode: &str, args: &[&str]) {
@@ -511,11 +515,11 @@ pub fn open_path(path: &Path) {
         .unwrap_or_default();
     let p = path.to_string_lossy().to_string();
     match ext.as_str() {
-        "kirihari" | "vesproj" => launch("kirihari", &[&p]),
-        "kasane" => launch("kasane", &[&p]),
+        "kirihari" | "vesproj" => { launch("kirihari", &[&p]); },
+        "kasane" => { launch("kasane", &[&p]); },
         "txt" | "md" | "rs" | "toml" | "json" | "log" | "sh" | "py" | "c" | "cpp" | "h" => {
             launch_self("editor", &[&p])
         }
-        _ => launch("xdg-open", &[&p]),
+        _ => { launch("xdg-open", &[&p]); },
     }
 }

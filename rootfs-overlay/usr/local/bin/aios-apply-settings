@@ -7,8 +7,17 @@ get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | tail -1; }
 
 OUT=$(get display_output)
 MODE=$(get display_mode)
+RATE=$(get display_rate)
 if [ -n "$OUT" ] && [ -n "$MODE" ]; then
-  xrandr --output "$OUT" --mode "$MODE" 2>/dev/null || true
+  # Refresh rate (v0.3.4): apply mode+rate; if the saved rate is
+  # no longer offered (different monitor), fall back to the mode
+  # alone so the display still comes up.
+  if [ -n "$RATE" ]; then
+    xrandr --output "$OUT" --mode "$MODE" --rate "$RATE" 2>/dev/null \
+      || xrandr --output "$OUT" --mode "$MODE" 2>/dev/null || true
+  else
+    xrandr --output "$OUT" --mode "$MODE" 2>/dev/null || true
+  fi
 fi
 
 KB=$(get kb_layout)

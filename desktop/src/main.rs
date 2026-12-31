@@ -125,7 +125,7 @@ impl eframe::App for Shell {
                             "kasane" => { if launch_single("kasane", &[], "kasane", "Kasane") { self.set_status("Kasaneは起動中です".into()); } else { self.set_status("Kasaneを起動しています…少しお待ちください".into()); } }
                             "fm" => launch_self("fm", &[]),
                             "browser" => { if launch_single("firefox-esr", &[], "browser", "Firefox") { self.set_status("ブラウザは起動中です（前面に出します）".into()); } else { self.set_status("ブラウザを起動しています…少しお待ちください".into()); } }
-                            "terminal" => launch("alacritty", &[]),
+                            "terminal" => { launch("alacritty", &[]); },
                             "monitor" => { launch_self_single("monitor", "モニタ"); }
                             "trash" => launch_self("fm", &["--trash"]),
                             _ => {}
@@ -232,7 +232,7 @@ impl eframe::App for Shell {
                                             "kirihari" => { if launch_single("kirihari", &[], "kirihari", "Kirihari") { self.set_status("Kirihariは起動中です".into()); } else { self.set_status("Kirihariを起動しています…少しお待ちください".into()); } }
                                             "kasane" => { if launch_single("kasane", &[], "kasane", "Kasane") { self.set_status("Kasaneは起動中です".into()); } else { self.set_status("Kasaneを起動しています…少しお待ちください".into()); } }
                                             "browser" => { if launch_single("firefox-esr", &[], "browser", "Firefox") { self.set_status("ブラウザは起動中です（前面に出します）".into()); } else { self.set_status("ブラウザを起動しています…少しお待ちください".into()); } }
-                                            "terminal" => launch("alacritty", &[]),
+                                            "terminal" => { launch("alacritty", &[]); },
                                             "editor" => launch_self("editor", &[]),
                                             "monitor" => { launch_self_single("monitor", "モニタ"); }
                                             "gpudemo" => { launch_self_single("gpudemo", "GPUデモ"); }
@@ -242,13 +242,13 @@ impl eframe::App for Shell {
                                                 );
                                             }
                                             "suspend" => {
-                                                launch("sudo", &["systemctl", "suspend"])
+                                                launch("sudo", &["systemctl", "suspend"]);
                                             }
                                             "reboot" => {
-                                                launch("sudo", &["systemctl", "reboot"])
+                                                launch("sudo", &["systemctl", "reboot"]);
                                             }
                                             "poweroff" => {
-                                                launch("sudo", &["systemctl", "poweroff"])
+                                                launch("sudo", &["systemctl", "poweroff"]);
                                             }
                                             _ => {}
                                         }
@@ -412,7 +412,7 @@ fn run_session() {
     // IME + portal helpers (best effort; absence is logged, not fatal)
     for (cmd, args) in [
         ("fcitx5", vec!["-d"]),
-        ("xdg-desktop-portal", vec![]),
+        ("/usr/libexec/xdg-desktop-portal", vec![]),
     ] {
         let _ = std::process::Command::new(cmd).args(&args).spawn();
     }
@@ -442,6 +442,18 @@ fn run_session() {
             .spawn()
             .expect("start shell");
         let _ = shell.wait();
+        // Logout: close session apps so the login screen is not
+        // hidden under (or typing into) the previous session.
+        for pat in [
+            "kirihari", "kasane", "firefox-esr", "alacritty",
+        ] {
+            let _ = std::process::Command::new("pkill")
+                .args(["-x", pat])
+                .status();
+        }
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", "creative-desktop (fm|editor|monitor|settings|installer|gpudemo)"])
+            .status();
         // shell exited = logout; loop back to login unless WM died
         if let Ok(Some(_)) = wm_child.try_wait() {
             break;

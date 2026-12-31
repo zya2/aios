@@ -964,6 +964,16 @@ fn main() -> eframe::Result<()> {
                 if let Some(path) = args.get(pos + 1) {
                     app.open_project_path(PathBuf::from(path));
                 }
+            } else if let Some(path) = args
+                .iter()
+                .skip(1)
+                .find(|a| !a.starts_with('-') && std::path::Path::new(a).exists())
+            {
+                // Bare positional path (file manager double-click,
+                // .desktop Exec=kasane %f): open it instead of
+                // silently starting a new project. (AiOS port fix;
+                // Kirihari already accepts a bare path.)
+                app.open_project_path(PathBuf::from(path));
             }
             // Initial-state flags (used for verification screenshots).
             for arg in &args {
