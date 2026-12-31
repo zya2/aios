@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const VERSION: &str = "0.3.1";
+pub const VERSION: &str = "0.3.2";
 pub const OS_NAME: &str = "藍OS";
 pub const OS_NAME_EN: &str = "AiOS";
 
@@ -334,6 +334,58 @@ pub fn launch_self(mode: &str, args: &[&str]) {
             .stderr(Stdio::null())
             .spawn();
     }
+}
+
+/// Single-instance launch: if a previous launch of `key` is still
+/// running, raise its window (best effort) instead of spawning a
+/// second process. Returns true when an existing instance was
+/// found. This prevents e.g. Firefox's "already running, but is
+/// not responding" profile-lock dialog when the icon is clicked
+/// repeatedly while the first window is still starting on a slow
+/// (CPU-rendered) desktop, and keeps heavy apps (Kirihari/Kasane)
+/// from piling up. A stale pidfile (process gone, or pid reused
+/// by something else) is ignored and the app launches normally.
+pub fn launch_single(cmd: &str, args: &[&str], key: &str, title_hint: &str) -> bool {
+    let pidfile = std::env::temp_dir().join(format!("aios-{key}.pid"));
+    if let Ok(text) = std::fs::read_to_string(&pidfile) {
+        if let Ok(pid) = text.trim().parse::<u32>() {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
+                .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+                .unwrap_or_default();
+            let base = cmd.rsplit('/').next().unwrap_or(cmd);
+            let arg_ok = args.first().map(|a| cmdline.contains(a)).unwrap_or(true);
+            if cmdline.contains(base) && arg_ok {
+                // Raise the existing window if it exists yet; if
+                // the app is still starting there is no window
+                // and this simply does nothing.
+                let _ = Command::new("xdotool")
+                    .args(["search", "--name", title_hint, "windowactivate"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                return true;
+            }
+        }
+    }
+    if let Ok(child) = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        let _ = std::fs::write(&pidfile, child.id().to_string());
+    }
+    false
+}
+
+pub fn launch_self_single(mode: &str, title_hint: &str) -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_s = exe.to_string_lossy().to_string();
+        return launch_single(&exe_s, &[mode], &format!("self-{mode}"), title_hint);
+    }
+    false
 }
 
 pub fn home() -> PathBuf {

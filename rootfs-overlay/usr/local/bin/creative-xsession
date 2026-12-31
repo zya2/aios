@@ -8,6 +8,11 @@ export QT_IM_MODULE=fcitx
 export XMODIFIERS=@im=fcitx
 export SDL_IM_MODULE=fcitx
 rm -f /tmp/.X0-lock
+# The modesetting fallback config below is written to the
+# persistent rootfs on X failure; remove any stale copy first so
+# a later boot with a working GPU driver is not forced onto
+# modesetting/simpledrm (CPU rendering) forever.
+rm -f /etc/X11/xorg.conf.d/99-aios-fallback.conf
 start_xorg() {
   Xorg :0 vt1 -nolisten tcp -noreset > /tmp/xorg.log 2>&1 &
   XPID=$!

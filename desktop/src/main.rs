@@ -121,12 +121,12 @@ impl eframe::App for Shell {
                     };
                     if icon_button(&mut icon_ui, glyph, &shown, &scheme).clicked() {
                         match action {
-                            "kirihari" => launch("kirihari", &[]),
-                            "kasane" => launch("kasane", &[]),
+                            "kirihari" => { if launch_single("kirihari", &[], "kirihari", "Kirihari") { self.set_status("Kirihariは起動中です".into()); } else { self.set_status("Kirihariを起動しています…少しお待ちください".into()); } }
+                            "kasane" => { if launch_single("kasane", &[], "kasane", "Kasane") { self.set_status("Kasaneは起動中です".into()); } else { self.set_status("Kasaneを起動しています…少しお待ちください".into()); } }
                             "fm" => launch_self("fm", &[]),
-                            "browser" => launch("firefox-esr", &[]),
+                            "browser" => { if launch_single("firefox-esr", &[], "browser", "Firefox") { self.set_status("ブラウザは起動中です（前面に出します）".into()); } else { self.set_status("ブラウザを起動しています…少しお待ちください".into()); } }
                             "terminal" => launch("alacritty", &[]),
-                            "monitor" => launch_self("monitor", &[]),
+                            "monitor" => { launch_self_single("monitor", "モニタ"); }
                             "trash" => launch_self("fm", &["--trash"]),
                             _ => {}
                         }
@@ -227,15 +227,15 @@ impl eframe::App for Shell {
                                                     self.set_status(format!("失敗: {e}"))
                                                 }
                                             },
-                                            "settings" => launch_self("settings", &[]),
-                                            "installer" => launch_self("installer", &[]),
-                                            "kirihari" => launch("kirihari", &[]),
-                                            "kasane" => launch("kasane", &[]),
-                                            "browser" => launch("firefox-esr", &[]),
+                                            "settings" => { launch_self_single("settings", "設定"); }
+                                            "installer" => { launch_self_single("installer", "インストール"); }
+                                            "kirihari" => { if launch_single("kirihari", &[], "kirihari", "Kirihari") { self.set_status("Kirihariは起動中です".into()); } else { self.set_status("Kirihariを起動しています…少しお待ちください".into()); } }
+                                            "kasane" => { if launch_single("kasane", &[], "kasane", "Kasane") { self.set_status("Kasaneは起動中です".into()); } else { self.set_status("Kasaneを起動しています…少しお待ちください".into()); } }
+                                            "browser" => { if launch_single("firefox-esr", &[], "browser", "Firefox") { self.set_status("ブラウザは起動中です（前面に出します）".into()); } else { self.set_status("ブラウザを起動しています…少しお待ちください".into()); } }
                                             "terminal" => launch("alacritty", &[]),
                                             "editor" => launch_self("editor", &[]),
-                                            "monitor" => launch_self("monitor", &[]),
-                                            "gpudemo" => launch_self("gpudemo", &[]),
+                                            "monitor" => { launch_self_single("monitor", "モニタ"); }
+                                            "gpudemo" => { launch_self_single("gpudemo", "GPUデモ"); }
                                             "logout" => {
                                                 ctx.send_viewport_cmd(
                                                     egui::ViewportCommand::Close,

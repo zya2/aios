@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 ROOTFS = BUILD / "rootfs"
 OVERLAY = ROOT / "rootfs-overlay"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 # Unique per build: boot entries use root=PARTUUID= so an installed
 # disk and the USB stick can both be attached without ambiguity.
 ROOT_PARTUUID = uuid.uuid4()

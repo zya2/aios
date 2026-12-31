@@ -213,8 +213,14 @@ impl Wm {
         let panel = self.scheme.panel;
         let light = self.scheme.bevel_light;
         let dark = self.scheme.bevel_dark;
+        // Only the chrome is visible: title bar + borders. The
+        // interior is covered by the client window.
         for y in 0..fh {
+            let chrome_row = y < BORDER + TITLE || y >= fh - BORDER;
             for x in 0..fw {
+                if !chrome_row && x >= BORDER && x < fw - BORDER {
+                    continue;
+                }
                 let in_title = y >= BORDER && y < BORDER + TITLE && x >= BORDER && x < fw - BORDER;
                 let col = if in_title { title_bg } else { panel };
                 px(x, y, col);
@@ -314,25 +320,49 @@ impl Wm {
         let gc = self.conn.generate_id().unwrap_or(0);
         if gc != 0 {
             let _ = self.conn.create_gc(gc, c.frame, &CreateGCAux::new());
-            // put_image in horizontal strips (request size limits)
-            let strip = 64usize;
-            let mut y = 0usize;
-            while y < h {
-                let rows = strip.min(h - y);
-                let data = &buf[y * w * 4..(y + rows) * w * 4];
+            // Upload only the chrome strips: title bar, bottom
+            // border, and the two side borders. Uploading the
+            // full frame on every drag motion event made window
+            // dragging crawl on CPU-rendered displays.
+            let top_rows = ((BORDER + TITLE) as usize).min(h);
+            let _ = self.conn.put_image(
+                ImageFormat::Z_PIXMAP, c.frame, gc,
+                w as u16, top_rows as u16, 0, 0, 0, 24,
+                &buf[..top_rows * w * 4],
+            );
+            if h > top_rows {
+                let bot = (BORDER as usize).min(h - top_rows);
+                let y0 = h - bot;
                 let _ = self.conn.put_image(
-                    ImageFormat::Z_PIXMAP,
-                    c.frame,
-                    gc,
-                    w as u16,
-                    rows as u16,
-                    0,
-                    y as i16,
-                    0,
-                    24,
-                    data,
+                    ImageFormat::Z_PIXMAP, c.frame, gc,
+                    w as u16, bot as u16, 0, y0 as i16, 0, 24,
+                    &buf[y0 * w * 4..],
                 );
-                y += rows;
+                // side borders between title and bottom
+                let mid_y = top_rows;
+                let mid_h = y0.saturating_sub(mid_y);
+                if mid_h > 0 {
+                    let bw = (BORDER as usize).min(w);
+                    let mut left = Vec::with_capacity(bw * mid_h * 4);
+                    let mut right = Vec::with_capacity(bw * mid_h * 4);
+                    for row in mid_y..mid_y + mid_h {
+                        left.extend_from_slice(&buf[(row * w) * 4..(row * w + bw) * 4]);
+                        right.extend_from_slice(
+                            &buf[(row * w + w - bw) * 4..(row * w + w) * 4],
+                        );
+                    }
+                    let _ = self.conn.put_image(
+                        ImageFormat::Z_PIXMAP, c.frame, gc,
+                        bw as u16, mid_h as u16, 0, mid_y as i16, 0, 24,
+                        &left,
+                    );
+                    let _ = self.conn.put_image(
+                        ImageFormat::Z_PIXMAP, c.frame, gc,
+                        bw as u16, mid_h as u16,
+                        (w - bw) as i16, mid_y as i16, 0, 24,
+                        &right,
+                    );
+                }
             }
             let _ = self.conn.free_gc(gc);
         }
@@ -610,11 +640,37 @@ impl Wm {
                 }
             }
         }
+        let mut pending: std::collections::VecDeque<Event> =
+            std::collections::VecDeque::new();
         loop {
-            let event = match self.conn.wait_for_event() {
-                Ok(e) => e,
-                Err(_) => break,
+            let mut event = match pending.pop_front() {
+                Some(e) => e,
+                None => match self.conn.wait_for_event() {
+                    Ok(e) => e,
+                    Err(_) => break,
+                },
             };
+            // Coalesce drag motion: while dragging, drain queued
+            // MotionNotify events and keep only the newest
+            // position. Processing every stale position made the
+            // window lag behind the pointer, worst on CPU
+            // rendering where each step also repaints the client.
+            if self.drag.is_some() {
+                if let Event::MotionNotify(_) = event {
+                    loop {
+                        match self.conn.poll_for_event() {
+                            Ok(Some(Event::MotionNotify(e2))) => {
+                                event = Event::MotionNotify(e2);
+                            }
+                            Ok(Some(other)) => {
+                                pending.push_back(other);
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            }
             match event {
                 Event::MapRequest(e) => self.manage(e.window),
                 Event::ConfigureRequest(e) => {
@@ -840,13 +896,26 @@ impl Wm {
                                 }
                             }
                         }
-                        self.apply_geom(win);
-                        self.draw_frame(win);
+                        if kind == DragKind::Move {
+                            if let Some(c) = self.clients.get(&win) {
+                                let (fx, fy, _, _) = Self::frame_geom(c);
+                                let _ = self.conn.configure_window(
+                                    c.frame,
+                                    &ConfigureWindowAux::new().x(fx).y(fy),
+                                );
+                            }
+                        } else {
+                            self.apply_geom(win);
+                            self.draw_frame(win);
+                        }
                         let _ = self.conn.flush();
                     }
                 }
                 Event::ButtonRelease(_) => {
-                    if self.drag.take().is_some() {
+                    if let Some((win, _, _, _, _, _, _, _)) = self.drag.take() {
+                        // Final geometry notification for the
+                        // client (skipped during move drags).
+                        self.apply_geom(win);
                         let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
                         let _ = self.conn.flush();
                     }

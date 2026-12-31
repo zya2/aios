@@ -565,6 +565,20 @@ fn read_cpu() -> (u64, u64) {
 }
 
 fn gpu_info() -> (String, Option<f32>) {
+    // aios-gpu.service records which driver it selected and why;
+    // show it first so one photo of this screen explains the
+    // state (v0.3.2: real GTX 1060 fell back to llvmpipe with no
+    // visible reason).
+    let mut lines = Vec::new();
+    if let Ok(status) = std::fs::read_to_string("/run/aios-gpu.status") {
+        for line in status.lines() {
+            if let Some(v) = line.strip_prefix("driver=") {
+                lines.push(format!("GPUドライバー: {v}"));
+            } else if let Some(v) = line.strip_prefix("reason=") {
+                lines.push(v.to_string());
+            }
+        }
+    }
     // NVIDIA proprietary
     if let Ok(out) = std::process::Command::new("nvidia-smi")
         .args([
@@ -579,40 +593,65 @@ fn gpu_info() -> (String, Option<f32>) {
                 .split(',')
                 .nth(1)
                 .and_then(|s| s.trim().parse::<f32>().ok());
-            return (format!("NVIDIA: {text}"), pct);
+            lines.push(format!("NVIDIA: {text}"));
+            return (lines.join("\n"), pct);
         }
     }
-    // DRM sysfs (Intel/AMD/virtio)
-    let mut lines = Vec::new();
+    // DRM sysfs: every card, with the kernel driver actually
+    // bound to it. simpledrm (EFI GOP framebuffer, CPU rendering)
+    // has no PCI vendor file; label it instead of showing an
+    // empty vendor=.
     let mut pct = None;
+    let mut cards: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if name.starts_with("card") && !name.contains('-') {
-                let dev = e.path().join("device");
-                let vendor = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-                let busy = std::fs::read_to_string(dev.join("gpu_busy_percent"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<f32>().ok());
-                if busy.is_some() {
-                    pct = busy;
-                }
-                let vram_used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok());
-                let vram_total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok());
-                let mut line = format!("{} vendor={}", name, vendor.trim());
-                if let Some(b) = busy {
-                    line += &format!(" 使用率 {b:.0}%");
-                }
-                if let (Some(u), Some(t)) = (vram_used, vram_total) {
-                    line += &format!(" VRAM {:.1}/{:.1} GiB", u as f64 / 1e9, t as f64 / 1e9);
-                }
-                lines.push(line);
+                cards.push(name);
             }
         }
+    }
+    cards.sort();
+    for name in cards {
+        let dev = PathBuf::from("/sys/class/drm").join(&name).join("device");
+        let driver = std::fs::read_link(dev.join("driver"))
+            .ok()
+            .and_then(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| "不明".to_string());
+        let vendor = std::fs::read_to_string(dev.join("vendor"))
+            .unwrap_or_default();
+        let vendor = vendor.trim();
+        let vendor_name = match vendor {
+            "0x10de" => "NVIDIA",
+            "0x8086" => "Intel",
+            "0x1002" => "AMD",
+            "0x1af4" => "virtio",
+            "" => "PCIデバイスなし（simpledrm等のフレームバッファ）",
+            other => other,
+        };
+        let busy = std::fs::read_to_string(dev.join("gpu_busy_percent"))
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok());
+        if busy.is_some() {
+            pct = busy;
+        }
+        let vram_used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let vram_total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let mut line = format!("{name}: ドライバー {driver} / {vendor_name}");
+        if let Some(b) = busy {
+            line += &format!(" 使用率 {b:.0}%");
+        }
+        if let (Some(u), Some(t)) = (vram_used, vram_total) {
+            line += &format!(" VRAM {:.1}/{:.1} GiB", u as f64 / 1e9, t as f64 / 1e9);
+        }
+        lines.push(line);
     }
     if lines.is_empty() {
         ("GPU情報なし（/sys/class/drm）".into(), None)
@@ -705,7 +744,7 @@ impl eframe::App for Monitor {
             match self.gpu_pct {
                 Some(p) => history_graph(ui, &self.gpu_hist, &format!("GPU {p:.0}%"), &scheme),
                 None => {
-                    ui.label("GPU使用率: この環境では取得できません（QEMU仮想GPU等）");
+                    ui.label("GPU使用率: 取得できません（下のドライバー表示を確認してください）");
                 }
             }
             ui.separator();

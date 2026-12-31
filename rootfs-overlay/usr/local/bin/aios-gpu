@@ -6,53 +6,122 @@
 # falls back to nouveau and the login screen always appears.
 # Boot-menu overrides: aios.nouveau=1 (force nouveau),
 # aios.safe=1 (no GPU driver; simpledrm/modesetting only).
+#
+# v0.3.2: success is verified by a DRM card whose PCI vendor is
+# NVIDIA (0x10de) actually appearing. The old check ("any
+# /dev/dri/card* exists") was always true once simpledrm claimed
+# the EFI GOP framebuffer as card0, so a proprietary probe failure
+# was reported as success and nouveau was never tried (real
+# hardware GTX 1060, 2026-12-31: llvmpipe + card0 vendor empty).
+# Every step is logged to /var/log/aios-gpu.log and the final
+# state to /run/aios-gpu.status so the system monitor can show
+# which driver is active and why a fallback happened.
+LOG=/var/log/aios-gpu.log
+STATUS=/run/aios-gpu.status
+mkdir -p /var/log /run
+: >> "$LOG" 2>/dev/null || LOG=/tmp/aios-gpu.log
+log() {
+  echo "aios-gpu: $*" | tee -a "$LOG"
+}
+set_status() {
+  # $1 = driver name, $2 = human-readable reason (Japanese, shown
+  # in the system monitor; keep it one line).
+  printf 'driver=%s\nreason=%s\n' "$1" "$2" > "$STATUS" 2>/dev/null || true
+  log "result: driver=$1 reason=$2"
+}
+# Print the DRM card name (cardN) bound to an NVIDIA PCI device,
+# or nothing. simpledrm's device has no vendor file, so it can
+# never match this.
+nvidia_card() {
+  for d in /sys/class/drm/card[0-9]*; do
+    [ -e "$d/device/vendor" ] || continue
+    v=$(cat "$d/device/vendor" 2>/dev/null)
+    if [ "$v" = "0x10de" ]; then
+      basename "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+card_driver() {
+  # $1 = cardN; print kernel driver name bound to it.
+  drv=$(readlink "/sys/class/drm/$1/device/driver" 2>/dev/null)
+  basename "${drv:-unknown}"
+}
+wait_nvidia_card() {
+  # $1 = seconds to wait for an NVIDIA DRM card to appear.
+  i=0
+  while [ $i -lt $(($1 * 5)) ]; do
+    if c=$(nvidia_card); then
+      echo "$c"
+      return 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  return 1
+}
+dmesg_tail() {
+  dmesg 2>/dev/null | grep -iE 'NVRM|nvidia|nouveau' | tail -15 >> "$LOG" 2>/dev/null || true
+}
+
 CMDLINE=$(cat /proc/cmdline)
+log "start: cmdline=$CMDLINE"
 case "$CMDLINE" in
   *aios.safe=1*)
-    echo "aios-gpu: safe mode, leaving simpledrm"
+    set_status simpledrm "safe graphics起動項目のためGPUドライバーを読み込んでいません"
     exit 0 ;;
 esac
 
 # Any NVIDIA display device?
 if ! lspci -n 2>/dev/null | grep -qiE '030[0-2]: 10de:'; then
-  echo "aios-gpu: no NVIDIA GPU, nothing to do"
+  set_status none "NVIDIA GPUが見つかりません（内蔵GPU/仮想GPUで動作）"
   exit 0
 fi
+log "NVIDIA GPU found: $(lspci -n 2>/dev/null | grep -iE '030[0-2]: 10de:' | head -1)"
+
+try_nouveau() {
+  log "loading nouveau..."
+  if timeout 60 modprobe nouveau >>"$LOG" 2>&1; then
+    if c=$(wait_nvidia_card 15); then
+      set_status nouveau "nouveauが有効です（$c）。$1"
+      return 0
+    fi
+    log "nouveau loaded but no NVIDIA DRM card appeared"
+  else
+    log "nouveau modprobe failed or timed out (rc=$?)"
+  fi
+  dmesg_tail
+  set_status simpledrm "GPUドライバーが有効にならずCPU描画です。$1 詳細は/var/log/aios-gpu.log"
+  return 1
+}
 
 case "$CMDLINE" in
   *aios.nouveau=1*)
-    echo "aios-gpu: forced nouveau"
-    timeout 25 modprobe nouveau && exit 0
-    echo "aios-gpu: nouveau failed, leaving simpledrm"
+    try_nouveau "nouveau起動項目で起動しました。"
     exit 0 ;;
 esac
 
 echo "AiOS: loading NVIDIA proprietary driver (fallback to nouveau on failure)..."
-if timeout 25 modprobe nvidia_drm modeset=1 2>/tmp/aios-gpu-nvidia.err; then
-  # Loaded is not enough: require a DRM device to appear, otherwise
-  # the display path is dead and we fall back to nouveau.
-  i=0
-  while [ $i -lt 50 ]; do
-    ls /dev/dri/card* >/dev/null 2>&1 && break
-    sleep 0.2; i=$((i+1))
-  done
-  if ls /dev/dri/card* >/dev/null 2>&1; then
-    echo "aios-gpu: NVIDIA proprietary driver loaded"
-    timeout 15 modprobe nvidia_uvm 2>/dev/null || true
+log "loading NVIDIA proprietary (nvidia_drm modeset=1)..."
+if timeout 60 modprobe nvidia_drm modeset=1 >>"$LOG" 2>&1; then
+  if c=$(wait_nvidia_card 15); then
+    log "NVIDIA DRM card: $c driver=$(card_driver "$c")"
+    timeout 15 modprobe nvidia_uvm >>"$LOG" 2>&1 || true
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      smi=$(timeout 15 nvidia-smi --query-gpu=name,driver_version \
+            --format=csv,noheader 2>>"$LOG" | head -1)
+      log "nvidia-smi: ${smi:-failed}"
+    fi
+    set_status nvidia "NVIDIA純正ドライバーが有効です（$c）"
     exit 0
   fi
-  echo "aios-gpu: proprietary loaded but no DRM device, falling back"
+  log "proprietary modules loaded but no NVIDIA DRM card (probe failed)"
 else
-  echo "aios-gpu: proprietary modprobe failed or timed out"
+  log "proprietary modprobe failed or timed out (rc=$?)"
 fi
-
-echo "aios-gpu: NVIDIA proprietary failed, falling back to nouveau"
-cat /tmp/aios-gpu-nvidia.err 2>/dev/null || true
+dmesg_tail
 # Make sure a half-loaded proprietary stack does not block nouveau.
-modprobe -r nvidia_drm nvidia_modeset nvidia_uvm nvidia 2>/dev/null || true
-if timeout 25 modprobe nouveau; then
-  echo "aios-gpu: nouveau fallback loaded"
-else
-  echo "aios-gpu: nouveau also failed, leaving simpledrm"
-fi
+modprobe -r nvidia_drm nvidia_modeset nvidia_uvm nvidia >>"$LOG" 2>&1 || true
+try_nouveau "NVIDIA純正が有効にならなかったためnouveauに切り替えました。"
 exit 0
