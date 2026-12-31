@@ -1,0 +1,13 @@
+#!/bin/sh
+# Timezone / NTP helper for Settings (called via sudo).
+# Usage: aios-set-timezone <Zone/City> | ntp-on | ntp-off
+case "$1" in
+  ntp-on)  exec timedatectl set-ntp true ;;
+  ntp-off) exec timedatectl set-ntp false ;;
+  */*)
+    # only allow real zone names
+    [ -f "/usr/share/zoneinfo/$1" ] || { echo "unknown timezone: $1" >&2; exit 1; }
+    exec timedatectl set-timezone "$1" ;;
+  UTC) exec timedatectl set-timezone UTC ;;
+  *) echo "usage: $0 <Zone/City>|ntp-on|ntp-off" >&2; exit 1 ;;
+esac

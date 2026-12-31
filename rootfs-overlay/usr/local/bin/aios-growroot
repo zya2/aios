@@ -1,0 +1,38 @@
+#!/bin/sh
+# First-boot (and every-boot, idempotent) root partition grow:
+# when the image was written to a larger USB stick/SSD, expand
+# partition 2 and the ext4 filesystem to fill the device.
+# Safe no-op when already full size.
+set -u
+ROOTDEV=$(findmnt -no SOURCE / 2>/dev/null || true)
+if [ -z "$ROOTDEV" ]; then
+  # Installed disks boot with root=PARTUUID=<unique>; USB image uses
+  # its own PARTUUID too, so this never picks the wrong disk.
+  PU=$(sed -n 's/.*root=PARTUUID=\([^ ]*\).*/\1/p' /proc/cmdline)
+  [ -n "$PU" ] && ROOTDEV=$(readlink -f "/dev/disk/by-partuuid/$PU" 2>/dev/null || true)
+fi
+[ -n "$ROOTDEV" ] || ROOTDEV=$(readlink -f /dev/disk/by-partlabel/CREATIVE-ROOT 2>/dev/null || true)
+[ -n "$ROOTDEV" ] && [ -b "$ROOTDEV" ] || { echo "aios-growroot: root device not found"; exit 0; }
+
+# Split /dev/sda2 -> /dev/sda 2 ; /dev/nvme0n1p2 -> /dev/nvme0n1 2
+case "$ROOTDEV" in
+  *[0-9]p[0-9]*)
+    DISK=$(echo "$ROOTDEV" | sed 's/p[0-9]*$//')
+    PART=$(echo "$ROOTDEV" | sed 's/.*p//') ;;
+  *)
+    DISK=$(echo "$ROOTDEV" | sed 's/[0-9]*$//')
+    PART=$(echo "$ROOTDEV" | sed 's/.*[^0-9]//') ;;
+esac
+echo "AiOS: expanding root partition to fill the disk (first boot, please wait)..."
+echo "aios-growroot: root=$ROOTDEV disk=$DISK part=$PART"
+
+if command -v growpart >/dev/null 2>&1; then
+  growpart "$DISK" "$PART" || echo "aios-growroot: growpart: nothing to grow (or failed)"
+else
+  echo "aios-growroot: growpart not installed, skipping partition grow"
+fi
+# Online ext4 resize (works while mounted)
+resize2fs "$ROOTDEV" || echo "aios-growroot: resize2fs failed"
+df -h / || true
+echo "AiOS: root expansion done, continuing boot."
+exit 0

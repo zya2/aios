@@ -1,0 +1,56 @@
+#!/bin/sh
+# Xorg (root) + creative-desktop session (creator user). Own session
+# launcher; systemd is PID 1 only (udev/dbus/PipeWire plumbing).
+export DISPLAY=:0
+export XDG_SESSION_TYPE=x11
+export GTK_IM_MODULE=fcitx
+export QT_IM_MODULE=fcitx
+export XMODIFIERS=@im=fcitx
+export SDL_IM_MODULE=fcitx
+rm -f /tmp/.X0-lock
+start_xorg() {
+  Xorg :0 vt1 -nolisten tcp -noreset > /tmp/xorg.log 2>&1 &
+  XPID=$!
+  i=0
+  while [ $i -lt 75 ]; do
+    [ -S /tmp/.X11-unix/X0 ] && return 0
+    kill -0 $XPID 2>/dev/null || return 1
+    sleep 0.2; i=$((i+1))
+  done
+  return 1
+}
+if ! start_xorg; then
+  echo "AiOS: Xorg failed to start, retrying with modesetting driver..." > /dev/tty1
+  kill $XPID 2>/dev/null; sleep 1; rm -f /tmp/.X0-lock
+  mkdir -p /etc/X11/xorg.conf.d
+  printf 'Section "Device"\n  Identifier "fallback"\n  Driver "modesetting"\nEndSection\n' \
+    > /etc/X11/xorg.conf.d/99-aios-fallback.conf
+  if ! start_xorg; then
+    {
+      echo "AiOS: display failed to start. Last Xorg log lines:"
+      tail -20 /tmp/xorg.log
+      echo "Try the (nouveau) or (safe graphics) boot menu entry."
+    } > /dev/tty1
+    sleep 30
+    exit 1
+  fi
+fi
+xsetroot -solid "#14283c" 2>/dev/null || true
+mkdir -p /run/user/1000
+chown creator:creator /run/user/1000
+chmod 700 /run/user/1000
+# Session helpers run as creator inside one dbus session: audio
+# (PipeWire+WirePlumber+Pulse compat), USB automount (udiskie),
+# persisted display/keyboard/mouse settings, then the desktop.
+runuser -u creator -- env DISPLAY=:0 HOME=/home/creator USER=creator \
+  XDG_RUNTIME_DIR=/run/user/1000 GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx \
+  XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx dbus-run-session -- /bin/sh -c '
+    /usr/local/bin/aios-apply-settings 2>/dev/null || true
+    pipewire >/tmp/pipewire.log 2>&1 &
+    sleep 1
+    wireplumber >/tmp/wireplumber.log 2>&1 &
+    pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
+    udiskie --no-notify --no-tray >/tmp/udiskie.log 2>&1 &
+    exec /usr/local/bin/creative-desktop session
+  '
+kill $XPID 2>/dev/null || true

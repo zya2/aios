@@ -1,0 +1,14 @@
+[Unit]
+Description=AiOS GPU driver selection (NVIDIA proprietary / nouveau fallback)
+After=systemd-udev-settle.service
+Before=creative-session.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/aios-gpu
+RemainAfterExit=yes
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

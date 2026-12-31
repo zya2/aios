@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""AiOS installer backend (root only, invoked via sudo from the GUI).
+
+  aios-install list
+      TSV of candidate disks (boot disk excluded):
+      path \t model \t size_bytes \t transport \t removable \t contents
+  aios-install install /dev/sdX --confirm-erase /dev/sdX
+      Erase the target, create GPT (ESP 512MiB + root rest), copy the
+      running system file-by-file, install systemd-boot with a
+      root=PARTUUID= entry unique to the target, so the USB stick and
+      the installed disk can both be attached without ambiguity.
+      Progress lines: "PROGRESS <0-100> <message>", final "DONE" or
+      "FAILED <message>".
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+MIN_BYTES = 8 * 1024**3
+ESP_MIB = 512
+
+
+def out(*a):
+    print(*a, flush=True)
+
+
+def run(cmd, check=True, **kw):
+    out("+", " ".join(cmd))
+    return subprocess.run(cmd, check=check, text=True, **kw)
+
+
+def capture(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def parent_disk(dev):
+    """ /dev/sda2 -> /dev/sda ; /dev/nvme0n1p2 -> /dev/nvme0n1 """
+    name = os.path.basename(os.path.realpath(dev))
+    m = re.match(r"^(nvme\d+n\d+|mmcblk\d+)p\d+$", name)
+    if m:
+        return "/dev/" + m.group(1)
+    m = re.match(r"^([a-z]+)\d+$", name)
+    if m:
+        return "/dev/" + m.group(1)
+    return "/dev/" + name
+
+
+def boot_disk():
+    src = capture(["findmnt", "-no", "SOURCE", "/"])
+    if src:
+        return parent_disk(src)
+    return None
+
+
+def disks():
+    raw = capture(["lsblk", "-J", "-b", "-o",
+                   "NAME,PATH,SIZE,TYPE,MODEL,TRAN,RM,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS"])
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return []
+    result = []
+    for d in data.get("blockdevices", []):
+        if d.get("type") != "disk":
+            continue
+        name = d.get("name", "")
+        if name.startswith(("loop", "ram", "zram", "sr")):
+            continue
+        contents = []
+        for c in d.get("children", []) or []:
+            bits = [c.get("fstype") or "不明"]
+            if c.get("label"):
+                bits.append(str(c["label"]))
+            if c.get("partlabel"):
+                bits.append(str(c["partlabel"]))
+            sz = int(c.get("size") or 0)
+            contents.append(f"{c.get('name')} {'/'.join(bits)} {sz/1024**3:.1f}GB")
+        d["_contents"] = "; ".join(contents) if contents else "パーティションなし"
+        result.append(d)
+    return result
+
+
+def cmd_list():
+    boot = boot_disk()
+    for d in disks():
+        path = d.get("path") or ("/dev/" + d["name"])
+        if boot and os.path.realpath(path) == os.path.realpath(boot):
+            continue  # never offer the boot medium
+        model = (d.get("model") or "不明").strip()
+        tran = (d.get("tran") or "不明").strip()
+        out("\t".join([path, model, str(int(d.get("size") or 0)), tran,
+                       "1" if d.get("rm") else "0", d["_contents"]]))
+    return 0
+
+
+def part_path(disk, n):
+    base = disk.rstrip("/")
+    if re.search(r"\d$", base):
+        return f"{base}p{n}"
+    return f"{base}{n}"
+
+
+def progress(pct, msg):
+    out(f"PROGRESS {int(pct)} {msg}")
+
+
+def dir_size(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def cmd_install(target, confirm):
+    if os.geteuid() != 0:
+        out("FAILED root権限が必要です")
+        return 1
+    if confirm != target:
+        out("FAILED 消去確認が一致しません")
+        return 1
+    boot = boot_disk()
+    if boot and os.path.realpath(target) == os.path.realpath(boot):
+        out("FAILED 起動メディアにはインストールできません")
+        return 1
+    cand = [d for d in disks()
+            if os.path.realpath(d.get("path") or "/dev/" + d["name"]) == os.path.realpath(target)]
+    if not cand:
+        out("FAILED 対象ディスクが見つかりません")
+        return 1
+    size = int(cand[0].get("size") or 0)
+    if size < MIN_BYTES:
+        out(f"FAILED 容量不足です（{size/1024**3:.1f}GB、8GB以上必要）")
+        return 1
+
+    tmp = tempfile.mkdtemp(prefix="aios-install-")
+    esp_mnt = os.path.join(tmp, "esp")
+    root_mnt = os.path.join(tmp, "root")
+    src_esp_mnt = os.path.join(tmp, "src-esp")
+    for d in (esp_mnt, root_mnt, src_esp_mnt):
+        os.makedirs(d)
+    mounted = []
+    try:
+        progress(2, "対象ディスクのマウントを解除しています")
+        # Unmount anything mounted from the target (automount etc.),
+        # but never the running root.
+        for line in capture(["findmnt", "-rno", "SOURCE,TARGET"]).splitlines():
+            src, _, tgt = line.partition(" ")
+            if tgt == "/":
+                continue
+            if os.path.realpath(parent_disk(src)) == os.path.realpath(target):
+                run(["umount", tgt.strip()], check=False)
+
+        progress(5, "パーティションを作成しています（GPT）")
+        run(["wipefs", "-a", target], check=False)
+        script = (
+            "label: gpt\n"
+            f"size={ESP_MIB}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=ESP\n"
+            "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=AIOS-ROOT\n"
+        )
+        r = subprocess.run(["sfdisk", target], input=script, text=True,
+                           capture_output=True)
+        out(r.stdout, r.stderr)
+        if r.returncode != 0:
+            raise RuntimeError("sfdisk失敗")
+        run(["partprobe", target], check=False)
+        run(["udevadm", "settle"], check=False)
+        esp_part, root_part = part_path(target, 1), part_path(target, 2)
+        for _ in range(50):
+            if os.path.exists(esp_part) and os.path.exists(root_part):
+                break
+            time.sleep(0.2)
+        if not (os.path.exists(esp_part) and os.path.exists(root_part)):
+            raise RuntimeError("パーティションが現れません")
+
+        progress(10, "ファイルシステムを作成しています")
+        run(["mkfs.vfat", "-F", "32", "-n", "AIOS-ESP", esp_part])
+        run(["mkfs.ext4", "-F", "-L", "AIOS-ROOT", "-m", "1", root_part])
+        partuuid = capture(["blkid", "-s", "PARTUUID", "-o", "value", root_part])
+        if not partuuid:
+            raise RuntimeError("PARTUUID取得失敗")
+        out(f"target root PARTUUID={partuuid}")
+
+        run(["mount", "-o", "noatime", root_part, root_mnt]); mounted.append(root_mnt)
+        run(["mount", esp_part, esp_mnt]); mounted.append(esp_mnt)
+
+        progress(15, "システムをコピーしています")
+        src_used = int(capture(["df", "-B1", "--output=used", "/"]).splitlines()[-1])
+        excludes = ["/proc/*", "/sys/*", "/dev/*", "/run/*", "/tmp/*",
+                    "/media/*", "/mnt/*", "/var/tmp/*",
+                    "/home/creator/.cache/*", "/root/.cache/*"]
+        if shutil.which("rsync"):
+            cmd = ["rsync", "-aHAX", "--numeric-ids", "--sparse",
+                   "--one-file-system"]
+            for e in excludes:
+                cmd.append(f"--exclude={e}")
+            cmd += ["/", root_mnt + "/"]
+            err_f = open(os.path.join(tmp, "copy.log"), "wb")
+            proc = subprocess.Popen(cmd, stdout=err_f, stderr=err_f)
+            last = 0
+            while proc.poll() is None:
+                st = os.statvfs(root_mnt)
+                done = (st.f_blocks - st.f_bfree) * st.f_frsize
+                pct = 15 + min(65, int(65 * done / max(src_used, 1)))
+                if pct != last:
+                    progress(pct, f"システムをコピーしています（{done/1024**3:.1f}GB）")
+                    last = pct
+                time.sleep(2)
+            err_f.close()
+            if proc.returncode not in (0, 23, 24):
+                tail = open(os.path.join(tmp, "copy.log"), errors="replace").read()[-500:]
+                raise RuntimeError(f"コピー失敗 rsync={proc.returncode} {tail}")
+        else:
+            raise RuntimeError("rsyncがありません")
+        # rsync 23/24 = some files vanished/changed while reading; acceptable.
+        for d in ("proc", "sys", "dev", "run", "tmp", "media", "mnt", "var/tmp"):
+            os.makedirs(os.path.join(root_mnt, d), exist_ok=True)
+        os.chmod(os.path.join(root_mnt, "tmp"), 0o1777)
+
+        progress(85, "ブートローダーを配置しています")
+        # Copy ESP (kernel + systemd-boot) from the boot medium.
+        boot_esp = part_path(boot, 1) if boot else None
+        copied = False
+        if boot_esp and os.path.exists(boot_esp):
+            r = run(["mount", "-o", "ro", boot_esp, src_esp_mnt], check=False)
+            if r.returncode == 0:
+                mounted.append(src_esp_mnt)
+                for item in os.listdir(src_esp_mnt):
+                    s = os.path.join(src_esp_mnt, item)
+                    d = os.path.join(esp_mnt, item)
+                    if os.path.isdir(s):
+                        shutil.copytree(s, d, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(s, d)
+                copied = os.path.exists(os.path.join(esp_mnt, "vmlinuz-creative"))
+        if not copied:
+            raise RuntimeError("起動メディアのESPからカーネルをコピーできませんでした")
+        # Rewrite boot entries to this disk's unique PARTUUID.
+        entries = os.path.join(esp_mnt, "loader", "entries")
+        for name in os.listdir(entries):
+            p = os.path.join(entries, name)
+            text = open(p, encoding="utf-8").read()
+            text = re.sub(r"root=(PARTLABEL|PARTUUID|UUID|LABEL)=\S+",
+                          f"root=PARTUUID={partuuid}", text)
+            open(p, "w", encoding="utf-8").write(text)
+            out(f"entry {name}: root=PARTUUID={partuuid}")
+
+        progress(93, "仕上げをしています")
+        # Fresh machine-id so USB and installed disk differ.
+        mid = os.path.join(root_mnt, "etc", "machine-id")
+        try:
+            os.unlink(mid)
+        except OSError:
+            pass
+        run(["sync"])
+        progress(100, "インストール完了")
+        out("DONE")
+        return 0
+    except Exception as e:  # noqa: BLE001 - report honestly to GUI
+        out(f"FAILED {e}（対象ディスクは中途半端な状態の可能性があります）")
+        return 1
+    finally:
+        for m in reversed(mounted):
+            subprocess.run(["umount", m], check=False)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "list":
+        return cmd_list()
+    if len(sys.argv) >= 5 and sys.argv[1] == "install" and sys.argv[3] == "--confirm-erase":
+        return cmd_install(sys.argv[2], sys.argv[4])
+    out("usage: aios-install list | install <disk> --confirm-erase <disk>")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,20 @@
+[Unit]
+Description=AiOS desktop session (Xorg + AiOS desktop)
+After=systemd-user-sessions.service plymouth-quit-wait.service
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=180
+StartLimitBurst=3
+OnFailure=getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/creative-xsession
+Restart=on-failure
+RestartSec=5
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

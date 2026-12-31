@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Kasane
+Comment=モーショングラフィックス
+Exec=kasane %f
+Icon=kasane
+Categories=AudioVideo;Graphics;
+MimeType=application/x-kasane;

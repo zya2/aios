@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=ファイルマネージャ
+Exec=creative-desktop fm
+Icon=aios
+Categories=System;FileManager;

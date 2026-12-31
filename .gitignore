@@ -1,0 +1,10 @@
+build/
+kernel/work/
+kernel/staged/
+desktop/target/
+apps/*/target/
+__pycache__/
+*.img
+*.img.gz
+*.zip
+*.log

@@ -1,0 +1,541 @@
+tarball sha256: 392e4f76ff9c70efabf4dc6d35ed340934b8b8c58e1c02fe8e19c53d842d37d5
+#
+# configuration written to .config
+#
+Using .config as base
+Merging /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment
+Value of CONFIG_LOCALVERSION is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_LOCALVERSION=""
+New value: CONFIG_LOCALVERSION="-creative1"
+
+Value of CONFIG_LOCALVERSION_AUTO is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_LOCALVERSION_AUTO=y
+New value: # CONFIG_LOCALVERSION_AUTO is not set
+
+Value of CONFIG_WERROR is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_WERROR=y
+New value: # CONFIG_WERROR is not set
+
+Value of CONFIG_KERNEL_ZSTD is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_KERNEL_ZSTD is not set
+New value: CONFIG_KERNEL_ZSTD=y
+
+Value of CONFIG_IKCONFIG is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_IKCONFIG is not set
+New value: CONFIG_IKCONFIG=y
+
+Value of CONFIG_MODULE_COMPRESS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_MODULE_COMPRESS is not set
+New value: CONFIG_MODULE_COMPRESS=y
+
+Value of CONFIG_PREEMPT is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_PREEMPT is not set
+New value: CONFIG_PREEMPT=y
+
+Value of CONFIG_PREEMPT_VOLUNTARY is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_PREEMPT_VOLUNTARY=y
+New value: # CONFIG_PREEMPT_VOLUNTARY is not set
+
+Value of CONFIG_SCHED_AUTOGROUP is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SCHED_AUTOGROUP is not set
+New value: CONFIG_SCHED_AUTOGROUP=y
+
+Value of CONFIG_PSI is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_PSI is not set
+New value: CONFIG_PSI=y
+
+Value of CONFIG_CPU_FREQ_GOV_POWERSAVE is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_CPU_FREQ_GOV_POWERSAVE is not set
+New value: CONFIG_CPU_FREQ_GOV_POWERSAVE=y
+
+Value of CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL is not set
+New value: CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
+
+Value of CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE=y
+New value: # CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE is not set
+
+Value of CONFIG_INTEL_IDLE is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_INTEL_IDLE is not set
+New value: CONFIG_INTEL_IDLE=y
+
+Value of CONFIG_TRANSPARENT_HUGEPAGE is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_TRANSPARENT_HUGEPAGE is not set
+New value: CONFIG_TRANSPARENT_HUGEPAGE=y
+
+Value of CONFIG_ZRAM is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_ZRAM is not set
+New value: CONFIG_ZRAM=y
+
+Value of CONFIG_CRYPTO_ZSTD is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_CRYPTO_ZSTD is not set
+New value: CONFIG_CRYPTO_ZSTD=y
+
+Value of CONFIG_CRYPTO_LZ4 is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_CRYPTO_LZ4 is not set
+New value: CONFIG_CRYPTO_LZ4=y
+
+Value of CONFIG_MEMCG is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_MEMCG is not set
+New value: CONFIG_MEMCG=y
+
+Value of CONFIG_NUMA is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_NUMA=y
+New value: # CONFIG_NUMA is not set
+
+Value of CONFIG_NR_CPUS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_NR_CPUS=64
+New value: CONFIG_NR_CPUS=32
+
+Value of CONFIG_BLK_DEV_NVME is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_BLK_DEV_NVME is not set
+New value: CONFIG_BLK_DEV_NVME=y
+
+Value of CONFIG_ATA_GENERIC is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_ATA_GENERIC is not set
+New value: CONFIG_ATA_GENERIC=y
+
+Value of CONFIG_USB_UAS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_USB_UAS is not set
+New value: CONFIG_USB_UAS=y
+
+Value of CONFIG_IOSCHED_BFQ is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_IOSCHED_BFQ is not set
+New value: CONFIG_IOSCHED_BFQ=y
+
+Value of CONFIG_DRM_NOUVEAU is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_DRM_NOUVEAU is not set
+New value: CONFIG_DRM_NOUVEAU=m
+
+Value of CONFIG_DRM_BOCHS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_DRM_BOCHS is not set
+New value: CONFIG_DRM_BOCHS=y
+
+Value of CONFIG_DRM_SIMPLEDRM is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_DRM_SIMPLEDRM is not set
+New value: CONFIG_DRM_SIMPLEDRM=y
+
+Value of CONFIG_SYSFB_SIMPLEFB is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SYSFB_SIMPLEFB is not set
+New value: CONFIG_SYSFB_SIMPLEFB=y
+
+Value of CONFIG_DRM_FBDEV_EMULATION is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_DRM_FBDEV_EMULATION is not set
+New value: CONFIG_DRM_FBDEV_EMULATION=y
+
+Value of CONFIG_UDMABUF is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_UDMABUF is not set
+New value: CONFIG_UDMABUF=y
+
+Value of CONFIG_MEDIA_SUPPORT is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_MEDIA_SUPPORT is not set
+New value: CONFIG_MEDIA_SUPPORT=m
+
+Value of CONFIG_INTEL_MEI is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_INTEL_MEI=y
+New value: CONFIG_INTEL_MEI=m
+
+Value of CONFIG_INTEL_MEI_ME is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_INTEL_MEI_ME=y
+New value: CONFIG_INTEL_MEI_ME=m
+
+Value of CONFIG_IGB is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_IGB is not set
+New value: CONFIG_IGB=y
+
+Value of CONFIG_IWLWIFI is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_IWLWIFI is not set
+New value: CONFIG_IWLWIFI=m
+
+Value of CONFIG_BT is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_BT is not set
+New value: CONFIG_BT=m
+
+Value of CONFIG_JOYSTICK_XPAD is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_JOYSTICK_XPAD is not set
+New value: CONFIG_JOYSTICK_XPAD=m
+
+Value of CONFIG_USB4 is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_USB4 is not set
+New value: CONFIG_USB4=m
+
+Value of CONFIG_SND_HDA_CODEC_REALTEK is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SND_HDA_CODEC_REALTEK is not set
+New value: CONFIG_SND_HDA_CODEC_REALTEK=y
+
+Value of CONFIG_SND_HDA_CODEC_HDMI is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SND_HDA_CODEC_HDMI is not set
+New value: CONFIG_SND_HDA_CODEC_HDMI=y
+
+Value of CONFIG_SND_HDA_GENERIC is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SND_HDA_GENERIC is not set
+New value: CONFIG_SND_HDA_GENERIC=y
+
+Value of CONFIG_SND_USB_AUDIO is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SND_USB_AUDIO is not set
+New value: CONFIG_SND_USB_AUDIO=y
+
+Value of CONFIG_EXFAT_FS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_EXFAT_FS is not set
+New value: CONFIG_EXFAT_FS=y
+
+Value of CONFIG_NTFS3_FS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_NTFS3_FS is not set
+New value: CONFIG_NTFS3_FS=y
+
+Value of CONFIG_SQUASHFS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SQUASHFS is not set
+New value: CONFIG_SQUASHFS=y
+
+Value of CONFIG_OVERLAY_FS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_OVERLAY_FS is not set
+New value: CONFIG_OVERLAY_FS=y
+
+Value of CONFIG_FUSE_FS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_FUSE_FS is not set
+New value: CONFIG_FUSE_FS=y
+
+Value of CONFIG_EFIVAR_FS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_EFIVAR_FS=m
+New value: CONFIG_EFIVAR_FS=y
+
+Value of CONFIG_UDF_FS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_UDF_FS is not set
+New value: CONFIG_UDF_FS=m
+
+Value of CONFIG_NLS_CODEPAGE_932 is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_NLS_CODEPAGE_932 is not set
+New value: CONFIG_NLS_CODEPAGE_932=y
+
+Value of CONFIG_VIRTIO_BALLOON is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_VIRTIO_BALLOON is not set
+New value: CONFIG_VIRTIO_BALLOON=y
+
+Value of CONFIG_HW_RANDOM_VIRTIO is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_HW_RANDOM_VIRTIO is not set
+New value: CONFIG_HW_RANDOM_VIRTIO=y
+
+Value of CONFIG_VSOCKETS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_VSOCKETS is not set
+New value: CONFIG_VSOCKETS=y
+
+Value of CONFIG_KVM is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_KVM is not set
+New value: CONFIG_KVM=m
+
+Value of CONFIG_SENSORS_CORETEMP is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SENSORS_CORETEMP is not set
+New value: CONFIG_SENSORS_CORETEMP=y
+
+Value of CONFIG_GPIOLIB is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_GPIOLIB is not set
+New value: CONFIG_GPIOLIB=y
+
+Value of CONFIG_SURFACE_GPE is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SURFACE_GPE is not set
+New value: CONFIG_SURFACE_GPE=m
+
+Value of CONFIG_I2C_DESIGNWARE_CORE is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_I2C_DESIGNWARE_CORE is not set
+New value: CONFIG_I2C_DESIGNWARE_CORE=y
+
+Value of CONFIG_MFD_INTEL_LPSS_PCI is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_MFD_INTEL_LPSS_PCI is not set
+New value: CONFIG_MFD_INTEL_LPSS_PCI=y
+
+Value of CONFIG_SERIAL_8250_DW is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SERIAL_8250_DW is not set
+New value: CONFIG_SERIAL_8250_DW=y
+
+Value of CONFIG_RTC_HCTOSYS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_RTC_HCTOSYS is not set
+New value: CONFIG_RTC_HCTOSYS=y
+
+Value of CONFIG_USER_NS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_USER_NS is not set
+New value: CONFIG_USER_NS=y
+
+Value of CONFIG_BPF_SYSCALL is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_BPF_SYSCALL is not set
+New value: CONFIG_BPF_SYSCALL=y
+
+Value of CONFIG_FANOTIFY is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_FANOTIFY is not set
+New value: CONFIG_FANOTIFY=y
+
+Value of CONFIG_SECURITY_APPARMOR is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: # CONFIG_SECURITY_APPARMOR is not set
+New value: CONFIG_SECURITY_APPARMOR=y
+
+Value of CONFIG_SECURITY_SELINUX is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_SECURITY_SELINUX=y
+New value: # CONFIG_SECURITY_SELINUX is not set
+
+Value of CONFIG_CGROUP_DEBUG is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_CGROUP_DEBUG=y
+New value: # CONFIG_CGROUP_DEBUG is not set
+
+Value of CONFIG_PM_DEBUG is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_PM_DEBUG=y
+New value: # CONFIG_PM_DEBUG is not set
+
+Value of CONFIG_DEBUG_DEVRES is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_DEBUG_DEVRES=y
+New value: # CONFIG_DEBUG_DEVRES is not set
+
+Value of CONFIG_KALLSYMS_ALL is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_KALLSYMS_ALL=y
+New value: # CONFIG_KALLSYMS_ALL is not set
+
+Value of CONFIG_SCHEDSTATS is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_SCHEDSTATS=y
+New value: # CONFIG_SCHEDSTATS is not set
+
+Value of CONFIG_BLK_DEV_IO_TRACE is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_BLK_DEV_IO_TRACE=y
+New value: # CONFIG_BLK_DEV_IO_TRACE is not set
+
+Value of CONFIG_PROFILING is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_PROFILING=y
+New value: # CONFIG_PROFILING is not set
+
+Value of CONFIG_CRASH_DUMP is redefined by fragment /home/hatch/workspace/indigo-creative-os/kernel/creative.fragment:
+Previous value: CONFIG_CRASH_DUMP=y
+New value: # CONFIG_CRASH_DUMP is not set
+
+#
+# merged configuration written to .config (needs make)
+#
+#
+# configuration written to .config
+#
+  SYNC    include/config/auto.conf.cmd
+  DESCEND objtool
+  INSTALL libsubcmd_headers
+  CALL    scripts/checksyscalls.sh
+  CC      arch/x86/realmode/rm/video-vesa.o
+  PASYMS  arch/x86/realmode/rm/pasyms.h
+  LDS     arch/x86/realmode/rm/realmode.lds
+  LD      arch/x86/realmode/rm/realmode.elf
+  RELOCS  arch/x86/realmode/rm/realmode.relocs
+  OBJCOPY arch/x86/realmode/rm/realmode.bin
+  AS      arch/x86/realmode/rmpiggy.o
+  AR      arch/x86/realmode/built-in.a
+  UPD     kernel/config_data
+  AR      arch/x86/built-in.a
+  GZIP    kernel/config_data.gz
+  CC      kernel/configs.o
+  AR      kernel/built-in.a
+  CC      drivers/video/aperture.o
+  CC      drivers/video/screen_info_generic.o
+  CC      drivers/video/screen_info_pci.o
+  AR      drivers/video/built-in.a
+  CC      drivers/firmware/efi/sysfb_efi.o
+  CC      drivers/firmware/sysfb.o
+  AR      drivers/firmware/efi/built-in.a
+  CC      drivers/firmware/sysfb_simplefb.o
+  AR      drivers/firmware/built-in.a
+  AR      drivers/built-in.a
+  AR      built-in.a
+  AR      vmlinux.a
+  LD      vmlinux.o
+  OBJCOPY modules.builtin.modinfo
+  GEN     modules.builtin
+  MODPOST Module.symvers
+  CC      .vmlinux.export.o
+  UPD     include/generated/utsversion.h
+  CC      init/version-timestamp.o
+  KSYMS   .tmp_vmlinux0.kallsyms.S
+  AS      .tmp_vmlinux0.kallsyms.o
+  LD      .tmp_vmlinux1
+  NM      .tmp_vmlinux1.syms
+  KSYMS   .tmp_vmlinux1.kallsyms.S
+  AS      .tmp_vmlinux1.kallsyms.o
+  LD      .tmp_vmlinux2
+  NM      .tmp_vmlinux2.syms
+  KSYMS   .tmp_vmlinux2.kallsyms.S
+  AS      .tmp_vmlinux2.kallsyms.o
+  LD      vmlinux
+  NM      System.map
+  SORTTAB vmlinux
+  RELOCS  arch/x86/boot/compressed/vmlinux.relocs
+  RSTRIP  vmlinux
+  CC      arch/x86/boot/version.o
+  CC      arch/x86/boot/video-vesa.o
+  VOFFSET arch/x86/boot/compressed/../voffset.h
+  OBJCOPY arch/x86/boot/compressed/vmlinux.bin
+  CC      arch/x86/boot/compressed/kaslr.o
+  CC      arch/x86/boot/compressed/misc.o
+  ZSTD22  arch/x86/boot/compressed/vmlinux.bin.zst
+  MKPIGGY arch/x86/boot/compressed/piggy.S
+  AS      arch/x86/boot/compressed/piggy.o
+  LD      arch/x86/boot/compressed/vmlinux
+  OBJCOPY arch/x86/boot/vmlinux.bin
+  ZOFFSET arch/x86/boot/zoffset.h
+  AS      arch/x86/boot/header.o
+  LD      arch/x86/boot/setup.elf
+  OBJCOPY arch/x86/boot/setup.bin
+  BUILD   arch/x86/boot/bzImage
+Kernel: arch/x86/boot/bzImage is ready  (#2)
+
+real	6m57.925s
+user	1m34.663s
+sys	0m47.364s
+  SYMLINK /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/build
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/modules.order
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/modules.builtin
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/modules.builtin.modinfo
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm-intel.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm-intel.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm-intel.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm-amd.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm-amd.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/arch/x86/kvm/kvm-amd.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/fs/udf/udf.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/fs/udf/udf.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/fs/udf/udf.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/crypto/ecc.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/crypto/ecc.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/crypto/ecc.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/crypto/ecdh_generic.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/crypto/ecdh_generic.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/crypto/ecdh_generic.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/lib/crc-itu-t.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/lib/crc-itu-t.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/lib/crc-itu-t.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/drm_exec.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/drm_exec.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/drm_exec.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/drm_gpuvm.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/drm_gpuvm.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/drm_gpuvm.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/scheduler/gpu-sched.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/scheduler/gpu-sched.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/scheduler/gpu-sched.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/nouveau/nouveau.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/nouveau/nouveau.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/gpu/drm/nouveau/nouveau.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/misc/mei/mei.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/misc/mei/mei.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/misc/mei/mei.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/misc/mei/mei-me.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/misc/mei/mei-me.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/misc/mei/mei-me.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/net/wireless/intel/iwlwifi/iwlwifi.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/net/wireless/intel/iwlwifi/iwlwifi.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/net/wireless/intel/iwlwifi/iwlwifi.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/net/wireless/intel/iwlwifi/mvm/iwlmvm.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/net/wireless/intel/iwlwifi/mvm/iwlmvm.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/net/wireless/intel/iwlwifi/mvm/iwlmvm.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/input/joystick/xpad.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/input/joystick/xpad.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/input/joystick/xpad.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/i2c/i2c-mux.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/i2c/i2c-mux.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/i2c/i2c-mux.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-common.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-common.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-common.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-memops.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-memops.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-memops.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-v4l2.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-v4l2.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-v4l2.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-vmalloc.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-vmalloc.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/videobuf2/videobuf2-vmalloc.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/uvc.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/uvc.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/common/uvc.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/usb/uvc/uvcvideo.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/usb/uvc/uvcvideo.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/usb/uvc/uvcvideo.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/mc/mc.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/mc/mc.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/mc/mc.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-async.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-async.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-async.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-fwnode.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-fwnode.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-fwnode.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-dv-timings.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-dv-timings.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/v4l2-dv-timings.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/videodev.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/videodev.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/media/v4l2-core/videodev.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/thermal/intel/x86_pkg_temp_thermal.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/thermal/intel/x86_pkg_temp_thermal.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/thermal/intel/x86_pkg_temp_thermal.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/x86/mxm-wmi.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/x86/mxm-wmi.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/x86/mxm-wmi.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/surface/surface_gpe.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/surface/surface_gpe.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/surface/surface_gpe.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/surface/surface_hotplug.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/surface/surface_hotplug.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/platform/surface/surface_hotplug.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/hci_uart.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/hci_uart.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/hci_uart.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btusb.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btusb.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btusb.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btintel.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btintel.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btintel.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btbcm.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btbcm.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btbcm.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btrtl.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btrtl.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/bluetooth/btrtl.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/thunderbolt/thunderbolt.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/thunderbolt/thunderbolt.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/drivers/thunderbolt/thunderbolt.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/nf_log_syslog.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/nf_log_syslog.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/nf_log_syslog.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_mark.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_mark.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_mark.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_nat.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_nat.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_nat.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_LOG.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_LOG.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_LOG.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_MASQUERADE.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_MASQUERADE.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_MASQUERADE.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_addrtype.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_addrtype.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/netfilter/xt_addrtype.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/ipv4/netfilter/iptable_nat.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/ipv4/netfilter/iptable_nat.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/ipv4/netfilter/iptable_nat.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/bluetooth/bluetooth.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/bluetooth/bluetooth.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/net/bluetooth/bluetooth.ko.zst
+  INSTALL /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/virt/lib/irqbypass.ko
+  STRIP   /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/virt/lib/irqbypass.ko
+  ZSTD    /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1/kernel/virt/lib/irqbypass.ko.zst
+  DEPMOD  /home/hatch/workspace/indigo-creative-os/kernel/staged/lib/modules/6.12.123-creative1
+=== staged ===
+total 34M
+-rw-rw---- 1 root root 8.5M Dec 30 13:24 System.map
+-rw-rw---- 1 root root  13M Dec 30 13:24 bzImage
+-rw-rw---- 1 root root 155K Dec 30 13:24 config
+-rw-rw---- 1 root root   19 Dec 30 13:24 kernel-version.txt
+drwxrws--- 1 root root   14 Dec 30 13:24 lib
+lrwxrwxrwx 1 root root   11 Dec 30 13:24 modules -> lib/modules
+-rw-rw---- 1 root root  13M Dec 30 13:24 vmlinuz-creative
+kernel release: 6.12.123-creative1
+/home/hatch/workspace/indigo-creative-os/kernel/staged/vmlinuz-creative: Linux kernel x86 boot executable bzImage, version 6.12.123-creative1 (creative@indigo) #2 SMP PREEMPT_DYNAMIC Wed Dec 30 13:22:24 UTC 2026, RO-rootFS, swap_dev 0XC, Normal VGA

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Kirihari
+Comment=動画編集
+Exec=kirihari %f
+Icon=kirihari
+Categories=AudioVideo;Video;
+MimeType=application/x-kirihari;

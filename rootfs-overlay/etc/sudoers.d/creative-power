@@ -1,0 +1,1 @@
+creator ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/bin/systemctl suspend, /usr/local/bin/aios-set-password, /usr/local/bin/aios-set-timezone, /usr/local/bin/aios-install

@@ -1,0 +1,23 @@
+[package]
+name = "creative-desktop"
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+description = "AiOS desktop environment: WM, shell, login, file manager and panels, all written from scratch"
+
+[[bin]]
+name = "creative-desktop"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.29", default-features = false, features = ["glow", "x11", "default_fonts"] }
+egui = "0.29"
+x11rb = "0.13"
+ab_glyph = "0.2"
+png = "0.17"
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true

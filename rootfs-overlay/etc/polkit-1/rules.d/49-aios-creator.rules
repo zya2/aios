@@ -1,0 +1,10 @@
+// AiOS single-user desktop: let creator mount removable media and
+// manage NetworkManager connections without a password prompt.
+// (Session is not a logind seat, so default polkit rules would deny.)
+polkit.addRule(function(action, subject) {
+    if (subject.user == "creator" && (
+        action.id.indexOf("org.freedesktop.udisks2.") == 0 ||
+        action.id.indexOf("org.freedesktop.NetworkManager.") == 0)) {
+        return polkit.Result.YES;
+    }
+});

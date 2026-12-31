@@ -1,0 +1,1 @@
+root=PARTLABEL=CREATIVE-ROOT rw rootwait console=tty0 loglevel=4 i915.enable_guc=3 i915.enable_psr=1 nouveau.modeset=1 elevator=bfq zswap.enabled=0

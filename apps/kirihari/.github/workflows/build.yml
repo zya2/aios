@@ -1,0 +1,58 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg and ALSA headers (e2e tests; cpal needs alsa.pc)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libasound2-dev pkg-config
+      - name: Test
+        run: cargo test --locked
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/kirihari.exe dist/
+          Copy-Item README.md dist/
+          Copy-Item LICENSE dist/
+          Invoke-WebRequest -Uri "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-27-12-42/ffmpeg-N-130976-g4bb3912254-win64-gpl-shared.zip" -OutFile ffmpeg.zip
+          $hash = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "456480c93c09a14de3c9a86667347eed992e5bb795bf40325f0b5555edf0e248") { throw "FFmpeg zip SHA256 mismatch: $hash" }
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extract -Force
+          $bin = Get-ChildItem -Path ffmpeg-extract -Recurse -Directory -Filter bin | Select-Object -First 1
+          Copy-Item (Join-Path $bin.FullName "ffmpeg.exe") dist/
+          Copy-Item (Join-Path $bin.FullName "ffprobe.exe") dist/
+          Copy-Item (Join-Path $bin.FullName "*.dll") dist/
+          $lic = Get-ChildItem -Path ffmpeg-extract -Recurse -File -Filter "LICENSE.txt" | Select-Object -First 1
+          if ($lic) { Copy-Item $lic.FullName dist/FFMPEG-LICENSE.txt } else { Invoke-WebRequest -Uri "https://www.gnu.org/licenses/gpl-3.0.txt" -OutFile dist/FFMPEG-LICENSE.txt }
+          & dist/ffmpeg.exe -version | Select-Object -First 1
+          Compress-Archive -Path dist/* -DestinationPath kirihari-windows-x64.zip
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kirihari-windows-x64
+          path: kirihari-windows-x64.zip
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: kirihari-windows-x64.zip

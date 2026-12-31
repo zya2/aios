@@ -1,0 +1,32 @@
+#!/bin/sh
+# Apply persisted AiOS settings (~/.config/creative/settings.conf)
+# at session start: display mode, keyboard layout, mouse speed,
+# screen blank timeout, Xft.dpi scaling.
+CONF="$HOME/.config/creative/settings.conf"
+get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | tail -1; }
+
+OUT=$(get display_output)
+MODE=$(get display_mode)
+if [ -n "$OUT" ] && [ -n "$MODE" ]; then
+  xrandr --output "$OUT" --mode "$MODE" 2>/dev/null || true
+fi
+
+KB=$(get kb_layout)
+setxkbmap -layout "${KB:-jp}" 2>/dev/null || true
+
+SPEED=$(get mouse_speed)
+if [ -n "$SPEED" ] && command -v xinput >/dev/null 2>&1; then
+  for id in $(xinput list --id-only 2>/dev/null); do
+    xinput set-prop "$id" "libinput Accel Speed" "$SPEED" 2>/dev/null || true
+  done
+fi
+
+BLANK=$(get blank_min)
+case "$BLANK" in
+  ""|0) xset s off -dpms 2>/dev/null || true ;;
+  *) SEC=$((BLANK * 60)); xset s "$SEC" "$SEC" 2>/dev/null || true
+     xset dpms "$SEC" "$SEC" "$SEC" 2>/dev/null || true ;;
+esac
+
+[ -f "$HOME/.Xresources" ] && xrdb -merge "$HOME/.Xresources" 2>/dev/null || true
+exit 0
